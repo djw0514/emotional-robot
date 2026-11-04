@@ -18,6 +18,7 @@ jobs:
       - run: python -m pytest -q
       - run: npm test
       - run: python scripts/smoke.py
+      - run: python scripts/acceptance.py
   postgres-vector:
     runs-on: ubuntu-latest
     services:

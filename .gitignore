@@ -8,6 +8,14 @@
 *.keystore
 *.cer
 *.p7b
+*.pem
+*.key
+*.csr
+id_rsa*
+id_ecdsa*
+id_ed25519*
+known_hosts
+authorized_keys
 
 # Python and JavaScript build artifacts
 __pycache__/
@@ -28,6 +36,9 @@ oh_modules/
 build/
 local.properties
 /apps/harmony/build-profile.json5
+*.hap
+*.hsp
+*.app
 
 # User conversations and evaluation output
 data/private/
@@ -39,3 +50,9 @@ evals/results/
 *.sqlite-*
 *.sqlite3
 *.sqlite3-*
+
+# Private source notes and operational exports
+/refer/
+/refer.txt
+/backups/
+/artifacts/

@@ -1,4 +1,5 @@
 import argparse
+import asyncio
 import json
 
 import uvicorn
@@ -9,6 +10,7 @@ from .config import Settings
 from .db import make_database
 from .embeddings import Embedder, make_embedder
 from .migrations.manager import migrate
+from .model_check import check_model
 from .models import Memory
 from .retrieval import queue_index
 from .security import issue_user
@@ -24,6 +26,7 @@ def main():
     user.add_argument("--name", required=True)
     commands.add_parser("migrate")
     commands.add_parser("prepare-model")
+    commands.add_parser("check-model", help="Probe model streaming and extraction (two API calls)")
     commands.add_parser("reindex")
     backup = commands.add_parser("backup")
     backup.add_argument("--output", required=True)
@@ -31,7 +34,11 @@ def main():
     restore.add_argument("--backup", required=True)
     restore.add_argument("--output", required=True)
     args = parser.parse_args()
-    if args.command == "serve":
+    if args.command == "check-model":
+        result = asyncio.run(check_model(Settings()))
+        print(json.dumps(result, ensure_ascii=False))
+        raise SystemExit(0 if result["ok"] else 1)
+    elif args.command == "serve":
         uvicorn.run(
             "emotional_robot.app:create_app",
             factory=True,

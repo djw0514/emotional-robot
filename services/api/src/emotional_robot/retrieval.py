@@ -81,7 +81,7 @@ class Retriever:
             return None
 
     def search(self, session, user_id, character_id, query, limit=6, *, vector=None):
-        from .memory import as_memory, recall
+        from .memory import as_memory, query_topics, recall, topic_matches, usable_memories
 
         lexical = recall(session, user_id, character_id, query, max(limit, 30))
         if self.embedder is None or vector is None:
@@ -130,6 +130,14 @@ class Retriever:
         for score, item in dense:
             by_id[item["id"]] = item
             scores[item["id"]] = score + scores.get(item["id"], 0)
+        # Explicit category questions need a third route: a paraphrase such as
+        # "所在地" need not contain the remembered city or pass a dense threshold.
+        topics = query_topics(query)
+        if topics:
+            for item in usable_memories(session, user_id, character_id):
+                if topic_matches(item, topics):
+                    by_id[item.id] = as_memory(item)
+                    scores[item.id] = max(scores.get(item.id, 0), 0.65)
         ranked = sorted(scores, key=lambda mid: (-scores[mid], mid))
         result, budget = [], 0
         for mid in ranked:

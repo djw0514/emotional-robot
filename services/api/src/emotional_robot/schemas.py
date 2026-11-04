@@ -1,6 +1,6 @@
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 
 
 class Input(BaseModel):
@@ -10,6 +10,12 @@ class Input(BaseModel):
 class ConversationInput(Input):
     character_id: str = Field(default="companion", min_length=1, max_length=80)
     title: str = Field(default="新对话", min_length=1, max_length=100)
+    mode: Literal["companion", "roleplay"] | None = None
+
+
+class ScenePatch(Input):
+    scene: str = Field(default="", max_length=4000)
+    revision: int = Field(ge=1)
 
 
 class MessageInput(Input):
@@ -36,6 +42,18 @@ class MemoryPatch(Input):
 
 class SettingsPatch(Input):
     memory_enabled: bool
+
+
+class ModelKeyInput(Input):
+    api_key: SecretStr = Field(min_length=1, max_length=2048)
+
+    @field_validator("api_key")
+    @classmethod
+    def valid_key(cls, value: SecretStr) -> SecretStr:
+        text = value.get_secret_value().strip()
+        if not text or any(character.isspace() for character in text):
+            raise ValueError("Invalid API key")
+        return SecretStr(text)
 
 
 class ExtractedFact(Input):

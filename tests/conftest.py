@@ -8,6 +8,8 @@ from fastapi.testclient import TestClient
 @pytest.fixture
 def system(tmp_path):
     settings = Settings(
+        _env_file=None,
+        provider="demo",
         database_url=f"sqlite:///{tmp_path / 'test.db'}",
         auto_worker=False,
         demo_mode=False,

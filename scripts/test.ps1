@@ -13,4 +13,6 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 & $pythonPath -m pytest -q --tb=short --basetemp=$runPath
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 & npm.cmd test
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+& $pythonPath scripts/acceptance.py
 exit $LASTEXITCODE

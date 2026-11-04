@@ -15,6 +15,7 @@ class Settings(BaseSettings):
     model_base_url: str = "https://api.deepseek.com"
     model_name: str = "deepseek-flash"
     model_api_key: SecretStr = SecretStr("")
+    model_key_file: Path = Path("data/private/model-keys.key")
     auto_worker: bool = True
     worker_poll_seconds: float = 0.5
     model_timeout_seconds: float = 45

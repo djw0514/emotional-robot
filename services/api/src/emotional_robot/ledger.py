@@ -46,7 +46,7 @@ class DeletionLedger:
         with closing(sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
             return db.execute("SELECT value FROM metadata WHERE key='identity'").fetchone()[0]
 
-    def record(self, user_id, memory_ids, source_ids):
+    def record(self, user_id, memory_ids, source_ids, *, message_ids=None, conversation_ids=None):
         self.ensure()
         event = {
             "id": str(uuid.uuid4()),
@@ -54,6 +54,12 @@ class DeletionLedger:
             "memory_ids": sorted(memory_ids),
             "source_message_ids": sorted(source_ids),
         }
+        if message_ids is not None:
+            event.update(
+                kind="messages",
+                message_ids=sorted(message_ids),
+                conversation_ids=sorted(conversation_ids or []),
+            )
         with closing(sqlite3.connect(self.path, timeout=30)) as db, db:
             db.execute("PRAGMA synchronous=FULL")
             db.execute(
@@ -90,6 +96,12 @@ def replay_deletions(factory, ledger):
             ):
                 raise RuntimeError("Deletion journal ownership mismatch")
             fresh = session.get(DeletionReceipt, event["id"]) is None
+            if event.get("kind") == "messages":
+                from .message_deletion import apply_message_event
+
+                apply_message_event(session, event, fresh=fresh)
+                applied += int(fresh)
+                continue
             session.execute(
                 update(Memory)
                 .where(Memory.id.in_(ids), Memory.user_id == user_id, Memory.status != "deleted")
@@ -109,10 +121,17 @@ def replay_deletions(factory, ledger):
                 .values(content="", memory_allowed=False, context_allowed=False)
             )
             if fresh:
+                from .models import ConversationSummary
+
+                session.execute(
+                    update(ConversationSummary)
+                    .where(ConversationSummary.user_id == user_id)
+                    .values(content="", status="invalidated", source_message_ids=[])
+                )
                 session.execute(
                     update(ChatRun)
                     .where(ChatRun.user_id == user_id)
-                    .values(content="", memory_ids=[], status="invalidated")
+                    .values(content="", memory_ids=[], status="invalidated", prompt_manifest={})
                 )
                 session.execute(
                     update(Message)

@@ -9,6 +9,9 @@ export interface ConversationInfo {
   id: string;
   title: string;
   character_id: string;
+  mode?: string;
+  scene?: string;
+  scene_revision?: number;
 }
 
 export interface ChatMessage {
@@ -60,8 +63,144 @@ export interface DeletionJob {
   id: string;
   status: string;
   scope?: string;
+  affected_message_count?: number;
+  affected_memory_count?: number;
+  affected_conversation_count?: number;
+}
+
+export interface CharacterInfo {
+  id: string;
+  name: string;
+  description: string;
+  personality: string;
+  scenario: string;
+  first_mes: string;
+  mes_example: string;
+  mode: string;
+  revision: number;
+  is_default: boolean;
+  archived: boolean;
+  worldbook_ids: string[];
+}
+
+export interface WorldbookEntry {
+  id: string;
+  book_id: string;
+  title: string;
+  keywords: string[];
+  content: string;
+  enabled: boolean;
+  constant: boolean;
+  priority: number;
+  revision: number;
+}
+
+export interface WorldbookInfo {
+  id: string;
+  name: string;
+  scan_depth: number;
+  token_budget: number;
+  revision: number;
+  enabled: boolean;
+  entries?: WorldbookEntry[];
+}
+
+export interface PersonaInfo {
+  name: string;
+  description: string;
+  revision: number;
+}
+
+export interface PersonaWrite {
+  name?: string;
+  description: string;
+  revision: number;
+}
+
+export interface CharacterImportResult {
+  character: CharacterInfo;
+  warnings: string[];
+}
+
+export interface CharacterCardV2 {
+  spec: string;
+  spec_version: string;
+  data: CharacterCardData;
+}
+
+export interface CharacterCardData {
+  name: string;
+  description: string;
+  personality: string;
+  scenario: string;
+  first_mes: string;
+  mes_example: string;
+}
+
+export interface ContextEntry {
+  id: string;
+  title: string;
+  revision: number;
+  reason: string;
+}
+
+export interface ContextManifest {
+  character_id?: string;
+  character_revision?: number;
+  mode?: string;
+  estimated?: boolean;
+  context_epoch?: number;
+  worldbook_entries?: ContextEntry[];
+  memory_ids?: string[];
+}
+
+export interface CharacterStateInfo {
+  revision: number;
+  label: string;
+}
+
+export interface CharacterWrite {
+  name: string;
+  description: string;
+  personality: string;
+  scenario: string;
+  first_mes: string;
+  mes_example: string;
+  mode: string;
+  is_default: boolean;
+  revision?: number;
+}
+
+export interface WorldbookWrite {
+  name: string;
+  scan_depth: number;
+  token_budget: number;
+  enabled: boolean;
+  revision?: number;
+}
+
+export interface WorldbookEntryWrite {
+  title: string;
+  keywords: string[];
+  content: string;
+  enabled: boolean;
+  constant: boolean;
+  priority: number;
+  revision?: number;
 }
 
 export interface SettingsResult {
   memory_enabled: boolean;
+}
+
+export interface ModelSettingsResult {
+  configured: boolean;
+  provider: string;
+  model: string;
+  can_configure: boolean;
+  requires_https: boolean;
+}
+
+export interface ApiErrorResult {
+  detail?: string;
 }

@@ -1,0 +1,148 @@
+{
+  "date": "2026-11-03",
+  "scope": "synthetic_development_not_held_out",
+  "dataset": "chinese-dialogue.json",
+  "dataset_sha256": "dd33214792b434963481e88113ef57521e9ecf5fa182a0484d49bdbd67cfff65",
+  "model": "deepseek-flash",
+  "transport": "in_process_api_not_phone",
+  "human_score": null,
+  "actual_billed_cost": null,
+  "keyword": {
+    "questions": 100,
+    "completed_questions": 86,
+    "completed_trajectories": 15,
+    "heuristic_passed": 45,
+    "heuristic_checked": 55,
+    "assistant_review": {
+      "meets_rubric": 66,
+      "fails_rubric": 13,
+      "not_run": 14,
+      "needs_human_review": 7
+    },
+    "usage": {
+      "calls": 149,
+      "calls_with_usage": 144,
+      "observed_tokens": {
+        "prompt_tokens": 27668,
+        "completion_tokens": 6143,
+        "total_tokens": 33811,
+        "prompt_cache_hit_tokens": 128,
+        "prompt_cache_miss_tokens": 27540
+      }
+    },
+    "ttft_ms": {
+      "median": 2624.78,
+      "p95": 5698.91
+    },
+    "observed_usage_estimate_usd": 0.007817184
+  },
+  "hybrid": {
+    "questions": 100,
+    "completed_questions": 94,
+    "completed_trajectories": 18,
+    "heuristic_passed": 59,
+    "heuristic_checked": 65,
+    "assistant_review": {
+      "meets_rubric": 83,
+      "needs_human_review": 3,
+      "fails_rubric": 8,
+      "not_run": 6
+    },
+    "usage_all_attempts": {
+      "calls": 174,
+      "calls_with_usage": 165,
+      "observed_tokens": {
+        "prompt_tokens": 32279,
+        "completion_tokens": 7472,
+        "total_tokens": 39751,
+        "prompt_cache_hit_tokens": 1024,
+        "prompt_cache_miss_tokens": 31255
+      }
+    },
+    "ttft_ms": {
+      "count": 94,
+      "median": 2908.87,
+      "p95": 6211.3,
+      "definition": "Provider start to first content token; p95 uses inclusive linear interpolation. Not phone latency."
+    },
+    "observed_usage_estimate_usd": 0.009174522,
+    "blocked_questions": [
+      "d12-q01",
+      "d12-q02",
+      "d12-q03",
+      "d12-q04",
+      "d12-q05",
+      "d15-q05"
+    ],
+    "embedding_model": "BAAI/bge-small-zh-v1.5",
+    "retrieval_mode_counts_all_attempts": {
+      "hybrid": 138
+    },
+    "selection_policy": "Select complete whole trajectories first, otherwise the whole attempt with most completed questions; ties choose latest attempt. No answer-quality-based selection or cross-attempt question stitching."
+  },
+  "evaluation_workflow": {
+    "calls": 337,
+    "calls_with_usage": 316,
+    "observed_tokens": {
+      "prompt_tokens": 61268,
+      "completion_tokens": 13844,
+      "total_tokens": 75112,
+      "prompt_cache_hit_tokens": 1152,
+      "prompt_cache_miss_tokens": 60116
+    },
+    "observed_usage_estimate_usd": 0.017327256,
+    "includes": [
+      "chinese-dialogue-smoke.json",
+      "chinese-dialogue-smoke-v2.json",
+      "chinese-dialogue-keyword.json",
+      "chinese-dialogue-hybrid.json",
+      "chinese-dialogue-hybrid-retry.json",
+      "chinese-dialogue-hybrid-connect-retry.json"
+    ],
+    "excludes": "Local CLI preflight, Key endpoint validation, and main backend connectivity checks; unknown usage is not treated as free."
+  },
+  "pricing_assumptions": {
+    "source": "https://api-docs.deepseek.com/quick_start/pricing/",
+    "checked_on": "2026-11-03",
+    "currency": "USD",
+    "window": "off_peak; all recorded evaluation runs after 14:00 UTC",
+    "per_million_tokens": {
+      "cache_hit_input": 0.003,
+      "cache_miss_input": 0.15,
+      "output": 0.6
+    },
+    "limitation": "Estimate only for observed token usage, not an invoice, full workflow total, or account-specific balance/discount."
+  },
+  "blocked_reason": {
+    "http_status": 402,
+    "meaning": "insufficient_balance",
+    "model_calls_stopped": true,
+    "source": "https://api-docs.deepseek.com/quick_start/error_codes/"
+  },
+  "limitations": [
+    "Assistant review categories are not human accuracy scores.",
+    "Only 80 questions completed in both keyword and hybrid selected runs.",
+    "Facts were extracted anew per run; model sampling and extraction differ, so this is not a controlled retrieval-only A/B comparison.",
+    "Retries select entire trajectories based on completion, never individual favorable answers; original attempts are retained.",
+    "Final retry used connection-only retries but both requests returned HTTP 402. This is not a live success validation of that change.",
+    "Provider TTFT excludes retrieval, phone and network UI latency."
+  ],
+  "residual_failure_question_ids": [
+    "d03-q03",
+    "d04-q04",
+    "d10-q05",
+    "d11-q02",
+    "d13-q02",
+    "d13-q04",
+    "d14-q03",
+    "d18-q05"
+  ],
+  "original_report_hashes": {
+    "chinese-dialogue-smoke.json": "1ca19e79fd75dcbff856f67b3467a9cc9d9c117c8fe61e341f5fd85a49c65ef9",
+    "chinese-dialogue-smoke-v2.json": "c782810faef05d7cc2d792e02ca81d0ef18efbe94dfc422e3b093ce158529c98",
+    "chinese-dialogue-keyword.json": "044eebcbddaf94844e85a56b26cc55e51090b71134be1a4252bd5f41d9831bd5",
+    "chinese-dialogue-hybrid.json": "9b4d579441c8fd3db0006d1740b9fc5812eab898de2a8b5e6f93f6d1ccab041f",
+    "chinese-dialogue-hybrid-retry.json": "109eb3039c52f7b4ff1565c2d471d5386c9a483dae88d9cf126e5ccbaf88b736",
+    "chinese-dialogue-hybrid-connect-retry.json": "f648e95c3b9c9f98b9c6deeb83e3e203cde11ed8030f6d10cc38d2884f9760a3"
+  }
+}

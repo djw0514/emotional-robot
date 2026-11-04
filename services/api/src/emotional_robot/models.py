@@ -34,12 +34,30 @@ class User(Base):
     memory_epoch: Mapped[int] = mapped_column(Integer, default=0)
 
 
+class UserModelCredential(Base):
+    __tablename__ = "user_model_credentials"
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    encrypted_key: Mapped[str] = mapped_column(Text)
+    updated_at: Mapped[float] = mapped_column(Float, default=time.time)
+
+
+class UserModelKeyVersion(Base):
+    __tablename__ = "user_model_key_versions"
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    version: Mapped[int] = mapped_column(Integer, default=0)
+
+
 class Conversation(Base):
     __tablename__ = "conversations"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=identifier)
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
     character_id: Mapped[str] = mapped_column(String(80), default="companion")
     title: Mapped[str] = mapped_column(String(100), default="新对话")
+    mode: Mapped[str] = mapped_column(String(20), default="companion")
+    scene: Mapped[str] = mapped_column(Text, default="")
+    scene_revision: Mapped[int] = mapped_column(Integer, default=1)
+    greeting_initialized: Mapped[bool] = mapped_column(Boolean, default=False)
+    deleted: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[float] = mapped_column(Float, default=time.time)
 
 
@@ -51,9 +69,11 @@ class Message(Base):
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
     client_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
     role: Mapped[str] = mapped_column(String(12))
+    origin: Mapped[str] = mapped_column(String(40), default="conversation")
     content: Mapped[str] = mapped_column(Text)
     memory_allowed: Mapped[bool] = mapped_column(Boolean, default=True)
     context_allowed: Mapped[bool] = mapped_column(Boolean, default=True)
+    deleted: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[float] = mapped_column(Float, default=time.time)
 
 
@@ -121,6 +141,8 @@ class ChatRun(Base):
     user_message_id: Mapped[str] = mapped_column(ForeignKey("messages.id"))
     status: Mapped[str] = mapped_column(String(20), default="pending")
     memory_epoch: Mapped[int] = mapped_column(Integer)
+    context_epoch: Mapped[int] = mapped_column(Integer, default=0)
+    prompt_manifest: Mapped[dict] = mapped_column(JSON, default=dict)
     content: Mapped[str] = mapped_column(Text, default="")
     memory_ids: Mapped[list] = mapped_column(JSON, default=list)
     created_at: Mapped[float] = mapped_column(Float, default=time.time)
@@ -142,3 +164,116 @@ class DeletionReceipt(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
     applied_at: Mapped[float] = mapped_column(Float, default=time.time)
+
+
+class ContextVersion(Base):
+    __tablename__ = "context_versions"
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    epoch: Mapped[int] = mapped_column(Integer, default=0)
+    characters_initialized: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class CharacterPresetReceipt(Base):
+    __tablename__ = "character_preset_receipts"
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    preset_key: Mapped[str] = mapped_column(String(80), primary_key=True)
+    installed_at: Mapped[float] = mapped_column(Float, default=time.time)
+
+
+class Character(Base):
+    __tablename__ = "characters"
+    __table_args__ = (UniqueConstraint("user_id", "legacy_key"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=identifier)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    legacy_key: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    preset_key: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    name: Mapped[str] = mapped_column(String(100))
+    description: Mapped[str] = mapped_column(Text, default="")
+    personality: Mapped[str] = mapped_column(Text, default="")
+    scenario: Mapped[str] = mapped_column(Text, default="")
+    first_mes: Mapped[str] = mapped_column(Text, default="")
+    mes_example: Mapped[str] = mapped_column(Text, default="")
+    mode: Mapped[str] = mapped_column(String(20), default="companion")
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    is_default: Mapped[bool] = mapped_column(Boolean, default=False)
+    archived: Mapped[bool] = mapped_column(Boolean, default=False)
+    metadata_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[float] = mapped_column(Float, default=time.time)
+    updated_at: Mapped[float] = mapped_column(Float, default=time.time)
+
+
+class CharacterVersion(Base):
+    __tablename__ = "character_versions"
+    __table_args__ = (UniqueConstraint("character_id", "revision"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=identifier)
+    character_id: Mapped[str] = mapped_column(ForeignKey("characters.id"), index=True)
+    revision: Mapped[int] = mapped_column(Integer)
+    fields: Mapped[dict] = mapped_column(JSON)
+    created_at: Mapped[float] = mapped_column(Float, default=time.time)
+
+
+class Worldbook(Base):
+    __tablename__ = "worldbooks"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=identifier)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    name: Mapped[str] = mapped_column(String(100))
+    scan_depth: Mapped[int] = mapped_column(Integer, default=8)
+    token_budget: Mapped[int] = mapped_column(Integer, default=1200)
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[float] = mapped_column(Float, default=time.time)
+    updated_at: Mapped[float] = mapped_column(Float, default=time.time)
+
+
+class WorldbookEntry(Base):
+    __tablename__ = "worldbook_entries"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=identifier)
+    book_id: Mapped[str] = mapped_column(ForeignKey("worldbooks.id"), index=True)
+    title: Mapped[str] = mapped_column(String(120))
+    keywords: Mapped[list] = mapped_column(JSON, default=list)
+    content: Mapped[str] = mapped_column(Text)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    constant: Mapped[bool] = mapped_column(Boolean, default=False)
+    priority: Mapped[int] = mapped_column(Integer, default=100)
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    created_at: Mapped[float] = mapped_column(Float, default=time.time)
+    updated_at: Mapped[float] = mapped_column(Float, default=time.time)
+
+
+class CharacterWorldbook(Base):
+    __tablename__ = "character_worldbooks"
+    character_id: Mapped[str] = mapped_column(ForeignKey("characters.id"), primary_key=True)
+    book_id: Mapped[str] = mapped_column(ForeignKey("worldbooks.id"), primary_key=True)
+
+
+class Persona(Base):
+    __tablename__ = "personas"
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    name: Mapped[str] = mapped_column(String(100), default="")
+    name_explicit: Mapped[bool] = mapped_column(Boolean, default=False)
+    description: Mapped[str] = mapped_column(Text, default="")
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    updated_at: Mapped[float] = mapped_column(Float, default=time.time)
+
+
+class ConversationSummary(Base):
+    __tablename__ = "conversation_summaries"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=identifier)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    character_id: Mapped[str] = mapped_column(String(80))
+    conversation_id: Mapped[str] = mapped_column(ForeignKey("conversations.id"), index=True)
+    content: Mapped[str] = mapped_column(Text)
+    source_message_ids: Mapped[list] = mapped_column(JSON, default=list)
+    source_epoch: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String(20), default="active")
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    created_at: Mapped[float] = mapped_column(Float, default=time.time)
+
+
+class CharacterState(Base):
+    __tablename__ = "character_states"
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    character_id: Mapped[str] = mapped_column(ForeignKey("characters.id"), primary_key=True)
+    values: Mapped[dict] = mapped_column(JSON, default=dict)
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    updated_at: Mapped[float] = mapped_column(Float, default=time.time)

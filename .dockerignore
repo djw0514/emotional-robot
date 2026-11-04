@@ -1,0 +1,19 @@
+# Allow-list the backend build inputs. Never send local data, .env, signing
+# material, Git history, client builds or evaluation results to the builder.
+**
+!pyproject.toml
+!requirements.lock
+!services/
+!services/api/
+!services/api/src/
+!services/api/src/**
+!infra/
+!infra/Dockerfile
+**/__pycache__/
+**/*.pyc
+**/*.egg-info/
+**/.env
+**/.env.*
+**/*.db
+**/*.sqlite
+**/*.key

@@ -17,8 +17,8 @@ def test_legacy_adoption_preserves_data(tmp_path):
         mid = memory.id
     with engine.begin() as conn:
         conn.exec_driver_sql("DROP TABLE alembic_version")
-    assert migrate(engine) == "0002_vectors_receipts"
-    assert migrate(engine) == "0002_vectors_receipts"
+    assert migrate(engine) == "0006_character_preset_receipts"
+    assert migrate(engine) == "0006_character_preset_receipts"
     with factory() as session:
         assert session.get(Memory, mid).content == "旧版本的记忆"
     assert "memory_embeddings" in inspect(engine).get_table_names()

@@ -9,11 +9,14 @@ from .retrieval import save_embedding
 
 
 class Worker:
-    def __init__(self, factory, provider, interval: float = 0.5, *, embedder=None):
+    def __init__(
+        self, factory, provider, interval: float = 0.5, *, embedder=None, provider_resolver=None
+    ):
         self.factory, self.provider, self.interval = factory, provider, interval
         self.stop_event = threading.Event()
         self.thread = None
         self.embedder = embedder
+        self.provider_resolver = provider_resolver
 
     def run_once(self) -> bool:
         now = time.time()
@@ -54,9 +57,18 @@ class Worker:
             if kind == "extract":
                 with self.factory() as session:
                     message = session.get(Message, payload["message_id"])
-                    source = message.content if message and message.memory_allowed else ""
+                    source = (
+                        message.content
+                        if message and message.user_id == task.user_id and message.memory_allowed
+                        else ""
+                    )
                 if source:
-                    facts = self.provider.extract(source)
+                    provider = (
+                        self.provider_resolver(task.user_id)
+                        if self.provider_resolver
+                        else self.provider
+                    )
+                    facts = provider.extract(source)
             elif (
                 kind == "index" and self.embedder and payload["model_id"] == self.embedder.model_id
             ):
