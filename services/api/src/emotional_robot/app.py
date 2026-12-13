@@ -420,12 +420,32 @@ def create_app(settings: Settings | None = None, provider=None, embedder=None):
             }
 
     @app.get("/v1/conversations/{conversation_id}/messages")
-    def messages(conversation_id: str, user_id=Depends(authenticate)):
+    def messages(
+        conversation_id: str,
+        check_client_id: str | None = Query(None, min_length=1, max_length=100),
+        user_id=Depends(authenticate),
+    ):
         with factory() as session:
             available_conversation(session, conversation_id, user_id)
+            # The stream may disconnect after commit but before the client receives
+            # "completed". Confirm only the requested turn, never infer it from text.
+            completed_id = None
+            if check_client_id:
+                completed_id = session.scalar(
+                    select(ChatRun.user_message_id).where(
+                        ChatRun.user_id == user_id,
+                        ChatRun.conversation_id == conversation_id,
+                        ChatRun.client_id == check_client_id,
+                        ChatRun.status == "completed",
+                    )
+                )
             rows = session.scalars(
                 select(Message)
-                .where(Message.conversation_id == conversation_id, Message.deleted.is_(False))
+                .where(
+                    Message.user_id == user_id,
+                    Message.conversation_id == conversation_id,
+                    Message.deleted.is_(False),
+                )
                 .order_by(Message.created_at.desc())
                 .limit(200)
             )
@@ -436,6 +456,7 @@ def create_app(settings: Settings | None = None, provider=None, embedder=None):
                     "content": m.content or "[内容已清除]",
                     "created_at": m.created_at,
                     "origin": m.origin,
+                    **({"reply_completed": True} if m.id == completed_id and m.content else {}),
                 }
                 for m in reversed(list(rows))
             ]
@@ -704,8 +725,12 @@ def create_app(settings: Settings | None = None, provider=None, embedder=None):
                 else []
             )
             memory_refs = [
-                {"id": m["id"], "content": m["content"], "revision": m["revision"],
-                 "predicate": m["predicate"]}
+                {
+                    "id": m["id"],
+                    "content": m["content"],
+                    "revision": m["revision"],
+                    "predicate": m["predicate"],
+                }
                 for m in memory_rows
             ]
             history = list(

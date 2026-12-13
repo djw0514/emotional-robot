@@ -30,6 +30,30 @@ def test_sse_protocol_and_idempotency(system):
     assert send(client, a, cid, "different").status_code == 409
 
 
+def test_history_confirms_only_the_requested_completed_turn(system):
+    _, client, a, b = system
+    cid = conversation(client, a)
+    other = conversation(client, a)
+    path = f"/v1/conversations/{cid}/messages"
+    for request_id in ("first", "second"):
+        assert "event: completed" in send(client, a, cid, "相同内容", request_id).text
+    normal = client.get(path, headers=a).json()
+    assert all("reply_completed" not in row and "client_id" not in row for row in normal)
+    check = {"check_client_id": "second"}
+    checked = client.get(path, headers=a, params=check).json()
+    assert [row["id"] for row in checked if row.get("reply_completed")] == [normal[2]["id"]]
+    assert client.get(path, headers=b, params=check).status_code == 404
+    assert client.get(path, headers=a, params={"check_client_id": "unknown"}).json() == normal
+    assert client.get(path, headers=a, params={"check_client_id": "a" * 101}).status_code == 422
+    send(client, a, other, "其他会话", "third")
+    assert client.get(path, headers=a, params={"check_client_id": "third"}).json() == normal
+    # A deletion also invalidates previous completions in this account.
+    assert client.delete(f"{path}/{normal[0]['id']}", headers=a).is_success
+    after = client.get(path, headers=a, params=check).json()
+    assert any(row["id"] == normal[2]["id"] for row in after)
+    assert all("reply_completed" not in row for row in after)
+
+
 def test_model_failure_is_not_fake_success(system):
     app, _, a, _ = system
 
@@ -44,7 +68,10 @@ def test_model_failure_is_not_fake_success(system):
         response = send(client, a, cid, "你好")
         assert "event: error" in response.text
         assert "event: completed" not in response.text
-        assert len(client.get(f"/v1/conversations/{cid}/messages", headers=a).json()) == 1
+        rows = client.get(
+            f"/v1/conversations/{cid}/messages", headers=a, params={"check_client_id": "message-1"}
+        ).json()
+        assert len(rows) == 1 and "reply_completed" not in rows[0]
 
 
 def test_model_balance_error_is_specific_and_does_not_save_a_reply(system):
