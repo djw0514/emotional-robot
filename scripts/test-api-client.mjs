@@ -188,6 +188,19 @@ test('stream HTTP errors expose their status even without a body-end callback', 
   }
 });
 
+test('a delayed context budget error explains how to shorten the request', async () => {
+  const { client, requests, ApiError } = setup();
+  const chat = client.chat('conversation', 'hello', 'too-long', () => {});
+  const rejected = assert.rejects(chat, error =>
+    error instanceof ApiError && error.statusCode === 422 && /缩短消息或角色设定/.test(error.message));
+  requests[0].resolveStatus(422);
+  await setImmediate();
+  requests[0].text(JSON.stringify({ detail: '上下文超出预算，请缩短本条消息或角色设定' }));
+  requests[0].emit('dataEnd');
+  await rejected;
+  assert.equal(requests[0].destroyCount, 1);
+});
+
 test('server error and malformed JSON terminate a stream and release the request', async () => {
   for (const data of ['event: error\ndata: {"message":"模型暂不可用"}\n\n',
     'event: token\ndata: not-json\n\n']) {
@@ -216,6 +229,13 @@ test('ordinary requests preserve HTTP status for callers and always release reso
     await assert.rejects(request, error => error instanceof ApiError && error.statusCode === status);
     assert.equal(requests[0].destroyCount, 1);
   }
+});
+
+test('a webpage at the supplied API address shows a useful error without echoing its contents', async () => {
+  const { client, requests } = setup({ responseCode: 200, result: '<html>private-proxy-message</html>' });
+  await assert.rejects(client.request('/v1/me'), error =>
+    /服务地址/.test(error.message) && !error.message.includes('private-proxy-message'));
+  assert.equal(requests[0].destroyCount, 1);
 });
 
 test('bodyless GET and DELETE omit empty extraData while JSON mutations preserve it', async () => {

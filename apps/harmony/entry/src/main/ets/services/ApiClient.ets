@@ -36,8 +36,11 @@ export class ApiClient {
     if (detail === 'model_settings_unavailable') { return new ApiError(code, '服务暂未开放个人 API Key 配置，请联系服务管理员', detail); }
     if (detail === 'model_key_storage_unavailable') { return new ApiError(code, '服务暂时无法保存密钥，请联系服务管理员；原有配置未更改', detail); }
     if (detail === 'model_key_changed') { return new ApiError(code, '密钥配置已在其他操作中更改，请重新连接确认后再试', detail); }
-    if (code === 401 || code === 403) { return new ApiError(code, '连接口令无效，请到设置页重新连接'); }
+    if (code === 401 || code === 403) { return new ApiError(code, '连接口令无效，请核对后重新连接'); }
     if (code === 409) { return new ApiError(code, '内容已变化或消息已提交，请刷新后重试'); }
+    if (code === 413 || (code === 422 && detail === '上下文超出预算，请缩短本条消息或角色设定')) {
+      return new ApiError(code, '内容过长，请缩短消息或角色设定后再发送');
+    }
     if (code === 422) { return new ApiError(code, '提交内容不符合要求，请检查后重试'); }
     return new ApiError(code, '服务暂时不可用，请稍后重试');
   }
@@ -68,7 +71,11 @@ export class ApiClient {
       if (response.responseCode < 200 || response.responseCode >= 300) {
         throw this.responseError(response.responseCode, response.result as string);
       }
-      return JSON.parse(response.result as string) as T;
+      try {
+        return JSON.parse(response.result as string) as T;
+      } catch (_) {
+        throw new Error('服务响应格式不正确，请检查服务地址是否完整');
+      }
     } finally {
       request.destroy();
     }
@@ -173,7 +180,7 @@ export class ApiClient {
         }).then((code: number): void => {
           if (settled) { return; }
           responseCode = code;
-          if (code === 409 && !ended) {
+          if ((code === 409 || code === 422) && !ended) {
             // Some SDKs deliver HTTP status before the JSON error body. Keep a
             // bounded window for its code, even if dataEnd never arrives.
             errorTimer = setTimeout((): void => { fail(this.responseError(code, responsePreview)); }, 500);

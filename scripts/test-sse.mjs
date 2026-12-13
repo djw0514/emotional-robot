@@ -44,3 +44,17 @@ test('incomplete events are not reported as complete', () => {
 test('oversized incomplete frame is rejected', () => {
   assert.throws(() => new SseParser(() => {}).feed('x'.repeat(1048577)));
 });
+
+test('the frame limit includes complete data lines across multiple reads', () => {
+  const parser = new SseParser(() => assert.fail('oversized event'));
+  const line = 'data: ' + 'x'.repeat(524288) + '\n';
+  parser.feed(line);
+  assert.throws(() => parser.feed(line), /过长/);
+});
+
+test('the size limit resets at event boundaries even within a single network read', () => {
+  let count = 0;
+  const parser = new SseParser(() => { count++; });
+  parser.feed(('data: ' + 'x'.repeat(524288) + '\n\n').repeat(2));
+  assert.equal(count, 2);
+});

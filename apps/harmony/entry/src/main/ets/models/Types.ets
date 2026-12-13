@@ -18,6 +18,7 @@ export interface ChatMessage {
   id: string;
   role: string;
   content: string;
+  reply_completed?: boolean;
 }
 
 export interface MemoryItem {
@@ -144,7 +145,14 @@ export interface ContextEntry {
   reason: string;
 }
 
+export interface ContextBudget {
+  input_tokens: number;
+  input_limit: number;
+}
+
 export interface ContextManifest {
+  budget?: ContextBudget;
+  stale?: boolean;
   character_id?: string;
   character_revision?: number;
   mode?: string;
