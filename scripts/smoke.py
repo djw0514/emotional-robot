@@ -63,8 +63,13 @@ def main():
         )
         base = f"http://127.0.0.1:{port}"
         try:
+            # Keep the temporary demo token and all loopback traffic local even
+            # on development machines with a system-wide HTTP proxy.
             with httpx.Client(
-                base_url=base, headers={"Authorization": f"Bearer {token}"}, timeout=10
+                base_url=base,
+                headers={"Authorization": f"Bearer {token}"},
+                timeout=10,
+                trust_env=False,
             ) as client:
 
                 def ready():
@@ -74,7 +79,7 @@ def main():
                     return client.get("/healthz").is_success
 
                 wait_until(ready, seconds=30)
-                assert httpx.get(base + "/v1/memories").status_code == 401
+                assert httpx.get(base + "/v1/memories", trust_env=False).status_code == 401
                 conversation = client.post("/v1/conversations", json={}).json()["id"]
                 first = client.post(
                     f"/v1/conversations/{conversation}/messages",
