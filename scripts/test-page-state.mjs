@@ -553,6 +553,48 @@ test('connection selects the default Reigen and creates a conversation in its ex
   assert.ok(calls.some(([path]) => path.includes('/v1/memories?') && path.includes('character_id=reigen')));
 });
 
+test('Shiroha can start and resume her own chat without replacing the account default', async () => {
+  const page = setup();
+  const { data } = JSON.parse(readFileSync(new URL('../assets/characters/shiroha.v2.json', import.meta.url), 'utf8'));
+  const reigen = character('default-id', 'roleplay', true);
+  const shiroha = { ...character('new-id'), name: data.name, first_mes: data.first_mes };
+  page.characters = [reigen, shiroha];
+  page.characterId = reigen.id;
+  const history = [];
+  let created = 0;
+  page.api.request = async (path, method, body) => {
+    if (path === '/v1/characters') { return [reigen, shiroha]; }
+    if (path === '/v1/conversations?character_id=new-id') { return [...history]; }
+    if (path === '/v1/conversations?character_id=default-id') {
+      return [{ id: 'first-chat', character_id: reigen.id, mode: 'roleplay' }];
+    }
+    if (path === '/v1/conversations' && method === 'POST') {
+      assert.deepEqual(JSON.parse(body), { character_id: shiroha.id });
+      created++;
+      history.push({ id: 'island-chat', character_id: shiroha.id, mode: 'roleplay' });
+      return history[0];
+    }
+    if (path === '/v1/conversations/island-chat/messages') {
+      return [{ id: 'greeting', role: 'assistant', origin: 'character_greeting', content: shiroha.first_mes }];
+    }
+    if (path === '/v1/conversations/first-chat/messages') { return []; }
+    if (path.startsWith('/v1/memories?')) { return { items: [] }; }
+    throw new Error('Unexpected path ' + path);
+  };
+  await page.chooseCharacter(shiroha.id);
+  assert.equal(page.characterName, '鸣濑白羽');
+  assert.equal(page.characterMode, 'roleplay');
+  assert.equal(page.tab, Page.Chat);
+  assert.equal(page.messages[0].content, data.first_mes);
+  await page.chooseCharacter(reigen.id);
+  assert.equal(page.conversationId, 'first-chat');
+  assert.equal(page.messages.length, 0);
+  await page.chooseCharacter(shiroha.id);
+  assert.equal(page.conversationId, 'island-chat');
+  assert.equal(created, 1);
+  assert.equal(page.characters.find(card => card.is_default).id, reigen.id);
+});
+
 test('switching characters clears drafts, memory detail, context and old retry identity before loading the new role', async () => {
   const page = setup();
   page.characters = [character('first', 'companion'), character('second')];

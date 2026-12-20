@@ -1,10 +1,11 @@
 import time
 import uuid
+from collections import defaultdict
 
 from fastapi import HTTPException
 from sqlalchemy import delete, select, update
 
-from .feature_schemas import CharacterInput
+from .feature_schemas import CharacterInput, EntryInput, WorldbookInput
 from .models import (
     Character,
     CharacterPresetReceipt,
@@ -19,6 +20,7 @@ from .models import (
     Worldbook,
     WorldbookEntry,
 )
+from .presets import DEFAULT_PRESET, PRESET_LOADERS
 
 CHARACTER_FIELDS = (
     "name",
@@ -64,7 +66,7 @@ def record_version(session, item):
     )
 
 
-def as_character(session, item):
+def _character_view(item, book_ids):
     return {
         "id": item.id,
         "legacy_key": item.legacy_key,
@@ -72,17 +74,38 @@ def as_character(session, item):
         "revision": item.revision,
         "is_default": item.is_default,
         "archived": item.archived,
-        "worldbook_ids": list(
-            session.scalars(
-                select(CharacterWorldbook.book_id)
-                .where(CharacterWorldbook.character_id == item.id)
-                .order_by(CharacterWorldbook.book_id)
-            )
-        ),
+        "worldbook_ids": book_ids,
         "created_at": item.created_at,
         "updated_at": item.updated_at,
         "metadata": item.metadata_json,
     }
+
+
+def as_character(session, item):
+    book_ids = session.scalars(
+        select(CharacterWorldbook.book_id)
+        .where(CharacterWorldbook.character_id == item.id)
+        .order_by(CharacterWorldbook.book_id)
+    )
+    return _character_view(item, list(book_ids))
+
+
+def list_characters(session, user_id):
+    """Read all bindings in one pass without duplicating the full text of each card."""
+    cards = session.scalars(
+        select(Character)
+        .where(Character.user_id == user_id)
+        .order_by(Character.is_default.desc(), Character.created_at, Character.id)
+    ).all()
+    bindings = defaultdict(list)
+    for character_id, book_id in session.execute(
+        select(CharacterWorldbook.character_id, CharacterWorldbook.book_id)
+        .join(Character, Character.id == CharacterWorldbook.character_id)
+        .where(Character.user_id == user_id)
+        .order_by(CharacterWorldbook.book_id)
+    ):
+        bindings[character_id].append(book_id)
+    return [_character_view(card, bindings[card.id]) for card in cards]
 
 
 def _legacy_character(session, user_id, key):
@@ -112,56 +135,58 @@ def _migrate_legacy_scope(session, user_id, key, character):
         )
 
 
-def _install_preset(session, user_id, preset_key, load_preset, *, make_default=False):
-    """Install once per user; a receipt survives card deletion and archival."""
-    if session.get(CharacterPresetReceipt, (user_id, preset_key)) is not None:
-        return False
-    existing = session.scalar(
-        select(Character).where(Character.user_id == user_id, Character.preset_key == preset_key)
+def _install_preset(session, user_id, preset_key, *, make_default):
+    preset = PRESET_LOADERS[preset_key]()
+    fields = CharacterInput.model_validate(
+        {key: preset[key] for key in CHARACTER_FIELDS if key in preset}
     )
-    if existing is None:
-        preset = load_preset()
-        fields = CharacterInput.model_validate(
-            {key: preset[key] for key in CHARACTER_FIELDS if key in preset}
-        )
-        item = Character(
-            user_id=user_id,
-            **fields.model_dump(exclude={"is_default"}),
-            preset_key=preset_key,
-            is_default=make_default,
-            metadata_json=preset.get("metadata", {}),
-        )
-        session.add(item)
-        session.flush()
-        record_version(session, item)
-        book_data = preset.get("character_book", {})
-        if book_data.get("entries"):
-            from .feature_schemas import EntryInput, WorldbookInput
-
-            book_input = WorldbookInput.model_validate(
-                {
-                    key: book_data[key]
-                    for key in ("name", "scan_depth", "token_budget", "enabled")
-                    if key in book_data
-                }
-            )
-            book = Worldbook(user_id=user_id, **book_input.model_dump())
-            session.add(book)
-            session.flush()
-            for value in book_data["entries"]:
-                entry = EntryInput.model_validate(
-                    {key: val for key, val in value.items() if key in EntryInput.model_fields}
-                )
-                session.add(WorldbookEntry(book_id=book.id, **entry.model_dump()))
-            session.add(CharacterWorldbook(character_id=item.id, book_id=book.id))
-    session.add(CharacterPresetReceipt(user_id=user_id, preset_key=preset_key))
+    item = Character(
+        user_id=user_id,
+        **fields.model_dump(exclude={"is_default"}),
+        preset_key=preset_key,
+        is_default=make_default,
+        metadata_json=preset.get("metadata", {}),
+    )
+    session.add(item)
+    record_version(session, item)
+    book_data = preset.get("character_book", {})
+    if not book_data.get("entries"):
+        return
+    book_input = WorldbookInput.model_validate(
+        {key: book_data[key] for key in WorldbookInput.model_fields if key in book_data}
+    )
+    book = Worldbook(user_id=user_id, **book_input.model_dump())
+    session.add(book)
     session.flush()
-    return existing is None
+    for value in book_data["entries"]:
+        entry = EntryInput.model_validate(
+            {key: val for key, val in value.items() if key in EntryInput.model_fields}
+        )
+        session.add(WorldbookEntry(book_id=book.id, **entry.model_dump()))
+    session.add(CharacterWorldbook(character_id=item.id, book_id=book.id))
+
+
+def _installed_presets(session, user_id):
+    # Receipts outlive the editable cards. A missing initialization flag still
+    # requires the legacy conversation and memory migration, even with receipts.
+    return set(
+        session.scalars(
+            select(CharacterPresetReceipt.preset_key)
+            .join(ContextVersion, ContextVersion.user_id == CharacterPresetReceipt.user_id)
+            .where(
+                CharacterPresetReceipt.user_id == user_id,
+                ContextVersion.characters_initialized.is_(True),
+            )
+        )
+    )
 
 
 def ensure_user_characters(session, user_id):
+    if PRESET_LOADERS.keys() <= _installed_presets(session, user_id):
+        return
+    # Another login may have completed the installation while we waited.
     lock_user(session, user_id)
-    version = session.get(ContextVersion, user_id)
+    version = session.get(ContextVersion, user_id, populate_existing=True)
     if version is None:
         version = ContextVersion(user_id=user_id, epoch=0, characters_initialized=False)
         session.add(version)
@@ -179,28 +204,35 @@ def ensure_user_characters(session, user_id):
             _migrate_legacy_scope(session, user_id, key, character)
         version.characters_initialized = True
         session.flush()
-    from .presets import load_isla_preset, load_reigen_preset
-
-    changed = False
-    for preset_key, load_preset in (("reigen", load_reigen_preset), ("isla", load_isla_preset)):
-        has_default = session.scalar(
-            select(Character.id)
-            .where(
-                Character.user_id == user_id,
-                Character.is_default.is_(True),
-                Character.archived.is_(False),
+    received = _installed_presets(session, user_id)
+    missing = [key for key in PRESET_LOADERS if key not in received]
+    if not missing:
+        return
+    existing = set(
+        session.scalars(
+            select(Character.preset_key).where(
+                Character.user_id == user_id, Character.preset_key.in_(missing)
             )
-            .limit(1)
         )
-        changed |= _install_preset(
-            session,
-            user_id,
-            preset_key,
-            load_preset,
-            make_default=first_initialization and preset_key == "reigen" and not has_default,
+    )
+    needs_default = first_initialization and not session.scalar(
+        select(Character.id)
+        .where(
+            Character.user_id == user_id,
+            Character.is_default.is_(True),
+            Character.archived.is_(False),
         )
-    if changed:
-        bump_context_epoch(session, user_id)
+        .limit(1)
+    )
+    for key in missing:
+        if key not in existing:
+            _install_preset(
+                session, user_id, key, make_default=needs_default and key == DEFAULT_PRESET
+            )
+        session.add(CharacterPresetReceipt(user_id=user_id, preset_key=key))
+    if len(existing) < len(missing):
+        version.epoch += 1
+    session.flush()
 
 
 def resolve_character(session, user_id, key, *, create_legacy=False, allow_archived=False):
@@ -236,6 +268,7 @@ def set_default(session, user_id, item):
 
 
 def create_character(session, user_id, values, *, metadata=None):
+    lock_user(session, user_id)
     ensure_user_characters(session, user_id)
     item = Character(
         user_id=user_id, **values.model_dump(exclude={"is_default"}), metadata_json=metadata or {}
