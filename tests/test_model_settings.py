@@ -23,7 +23,7 @@ from emotional_robot.models import (
     UserModelKeyVersion,
 )
 from emotional_robot.providers import DemoProvider
-from emotional_robot.security import issue_user, seed_demo, token_digest
+from emotional_robot.security import issue_user, token_digest
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 from sqlalchemy import func, inspect, select
@@ -302,7 +302,10 @@ def test_insecure_delete_cannot_remove_an_existing_key(key_system):
 @pytest.mark.parametrize("demo_account", [True, False])
 def test_demo_account_or_demo_provider_cannot_save_personal_key(tmp_path, demo_account):
     settings = isolated_settings(
-        tmp_path, demo_mode=demo_account, provider="compatible" if demo_account else "demo"
+        tmp_path,
+        demo_mode=demo_account,
+        demo_token="synthetic-demo-token",
+        provider="compatible" if demo_account else "demo",
     )
     app = create_app(settings)
 
@@ -310,15 +313,16 @@ def test_demo_account_or_demo_provider_cannot_save_personal_key(tmp_path, demo_a
         pytest.fail("Ineligible accounts must be rejected before the upstream probe")
 
     app.state.model_key_probe = forbidden_probe
-    with app.state.factory.begin() as session:
-        if demo_account:
-            token = "synthetic-demo-token"
-            seed_demo(session, token)
-        else:
+    if demo_account:
+        # The app lifespan provisions the configured demo account.
+        token = settings.demo_token.get_secret_value()
+    else:
+        with app.state.factory.begin() as session:
             _, token = issue_user(session, "合成用户")
     headers = {"Authorization": f"Bearer {token}"}
     with TestClient(app, base_url="https://robot.example.invalid") as client:
-        assert client.get("/v1/model-settings", headers=headers).json()["can_configure"] is False
+        status = client.get("/v1/model-settings", headers=headers)
+        assert status.status_code == 200 and status.json()["can_configure"] is False
         response = client.put("/v1/model-settings", headers=headers, json={"api_key": KEY_A})
         assert response.status_code == (403 if demo_account else 409)
     assert not settings.model_key_file.exists()

@@ -131,6 +131,11 @@ def create_app(settings: Settings | None = None, provider=None, embedder=None):
     app.state.model_key_probe = check_model
     app.state.provider_factory = CompatibleProvider
     bearer = HTTPBearer(auto_error=False)
+    # Old demo rows remain in the database after the configured token changes.
+    # Only the currently configured demo account may authenticate.
+    active_demo_hash = (
+        token_digest(settings.demo_token.get_secret_value()) if settings.demo_mode else None
+    )
 
     @app.exception_handler(RequestValidationError)
     async def redact_key_validation(request: Request, exc: RequestValidationError):
@@ -145,7 +150,7 @@ def create_app(settings: Settings | None = None, provider=None, embedder=None):
             user = session.scalar(
                 select(User).where(User.token_hash == token_digest(credentials.credentials))
             )
-            if not user or (user.is_demo and not settings.demo_mode):
+            if not user or (user.is_demo and user.token_hash != active_demo_hash):
                 raise HTTPException(401, "登录凭据无效", headers={"WWW-Authenticate": "Bearer"})
             ensure_user_characters(session, user.id)
             return user.id

@@ -48,7 +48,9 @@ Copy-Item .env.example .env
 
 已有 `.env` 时保留原配置，不重复复制。当前工作区已创建 `.venv` 并安装依赖，也已准备忽略入库的 `.env`；可以直接运行最后一行。
 
-接口文档：<http://127.0.0.1:8000/docs>。默认演示口令为 `local-demo-change-me`，在 Swagger 的 Authorize 中输入口令。演示模式无需模型 Key，主要用于检验对话和记忆流程。
+在[本机接口文档](http://127.0.0.1:8000/docs)的 Authorize 中输入演示口令即可测试对话和记忆流程，无需模型 Key。
+
+**示例口令 `local-demo-change-me` 是公开的，只用于本机回环测试。** 更换 `ROBOT_DEMO_TOKEN` 并重启后，服务只接受当前配置的演示口令，旧演示数据仍保留在原账号。对外提供服务时请设置 `ROBOT_DEMO_MODE=false`，为每位用户单独签发口令。文档里的 `robot.example.com` 是示例域名，连接时请填写自己的服务地址。
 
 ## 使用 DeepSeek
 
