@@ -53,6 +53,10 @@
 
 艾拉为内置可选预置，使用 `roleplay` 并附 7 条世界书，与灵幻并列，不改变已有默认选择。后端资产为 `presets/isla.json`，可移植卡为 [assets/characters/isla.v2.json](../assets/characters/isla.v2.json)，资料依据[官方角色页](https://www.plastic-memories.jp/sp/character/02.html)，事实范围和原创聊天设计统一记在[角色资料说明](../services/api/src/emotional_robot/presets/SOURCES.md)。
 
+鸣濑白羽是第三张内置卡。发布新后端时确认安装包包含 `presets/shiroha.json`，无需在 v6 之上增加数据库迁移。现有账号首次认证时，在用户锁内核对收据，仅补发缺失的预置。已有同一预置标识的卡只补收据。既有默认角色、手动导入的同名卡及其世界书都保留。新增卡会让该用户的上下文版本递增一次，已发放后重新登录不再递增。
+
+可用隔离账号验证 `GET /v1/characters`，确认灵幻新隆为新账号唯一默认角色，白羽处于 `roleplay` 模式，绑定一本含 7 条目的世界书。已有账号应保留原默认选择。已归档或删除的预置不自动补发，需要新副本时可手动导入 [shiroha.v2.json](../assets/characters/shiroha.v2.json)。
+
 角色扮演不读写现实记忆；修改角色默认模式后，新建会话才使用新模式。角色卡、世界书和 Persona 独立于聊天清理。`context_epoch` 与 `memory_epoch` 共同阻止旧请求重放和过时回复提交；修改设定后客户端收到 409 时应刷新并重新确认发送。
 
 历史摘录只保存本会话的完整原话及源消息 ID，删除或纠错后失效，不调用模型。临时角色语气状态最长 1 小时，可重置，不是用户事实。配置和卡片导出可能包含用户自行填写的私密设定，按聊天数据相同方式保护；本轮默认卡资产不含账号口令或模型 Key。
