@@ -22,7 +22,7 @@
     "character_version": "1.0.0",
     "extensions": {},
     "character_book": {
-      "name": "灵幻新隆的世界书",
+      "name": "灵幻新隆：咨询所日常",
       "scan_depth": 8,
       "token_budget": 1800,
       "recursive_scanning": false,

@@ -14,8 +14,8 @@ from sqlalchemy import func, select, update
 
 from .character_routes import install_character_routes
 from .characters import (
-    as_character,
     bump_context_epoch,
+    character_fields,
     ensure_user_characters,
     get_context_epoch,
     resolve_character,
@@ -756,8 +756,12 @@ def create_app(settings: Settings | None = None, provider=None, embedder=None):
                 }
                 for item in history
             ]
-            character_data = as_character(session, character)
-            character_data["mode"] = conversation.mode
+            character_data = {
+                **character_fields(character),
+                "id": character.id,
+                "revision": character.revision,
+                "mode": conversation.mode,
+            }
             persona = session.get(Persona, user_id)
             persona_data = (
                 {

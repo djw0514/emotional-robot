@@ -12,6 +12,7 @@ from .characters import (
     delete_character,
     ensure_user_characters,
     get_persona,
+    list_characters,
     lock_user,
     patch_character,
     resolve_character,
@@ -28,7 +29,7 @@ from .feature_schemas import (
     WorldbookPatch,
 )
 from .memory import owned
-from .models import Character, CharacterVersion, Worldbook, WorldbookEntry
+from .models import CharacterVersion, Worldbook, WorldbookEntry
 from .worldbook import (
     as_entry,
     as_worldbook,
@@ -43,17 +44,17 @@ from .worldbook import (
 )
 
 
+def _fallback_book_name(character_name):
+    # Leave room for the suffix in the 100-character worldbook name limit.
+    return character_name[:96] + "的世界书"
+
+
 def install_character_routes(app, factory, authenticate):
     @app.get("/v1/characters")
     def characters(user_id=Depends(authenticate)):
         with factory.begin() as session:
             ensure_user_characters(session, user_id)
-            rows = session.scalars(
-                select(Character)
-                .where(Character.user_id == user_id)
-                .order_by(Character.is_default.desc(), Character.created_at)
-            )
-            return [as_character(session, row) for row in rows]
+            return list_characters(session, user_id)
 
     @app.post("/v1/characters", status_code=201)
     def new_character(body: CharacterInput, user_id=Depends(authenticate)):
@@ -96,7 +97,7 @@ def install_character_routes(app, factory, authenticate):
                 warnings.append("不支持递归扫描，已关闭")
             try:
                 book_input = WorldbookInput(
-                    name=book_data.get("name") or fields.name + "的世界书",
+                    name=book_data.get("name") or _fallback_book_name(fields.name),
                     scan_depth=book_data.get("scan_depth", 8),
                     token_budget=book_data.get("token_budget", 1200),
                 )
@@ -146,6 +147,9 @@ def install_character_routes(app, factory, authenticate):
     @app.patch("/v1/characters/{character_id}")
     def edit_character(character_id: str, body: CharacterPatch, user_id=Depends(authenticate)):
         with factory.begin() as session:
+            # A completed preset check no longer locks the user. Serialize writes
+            # before lookup so deletion cannot race the subsequent revision check.
+            lock_user(session, user_id)
             item = resolve_character(session, user_id, character_id, allow_archived=True)
             return as_character(session, patch_character(session, user_id, item, body))
 
@@ -157,6 +161,7 @@ def install_character_routes(app, factory, authenticate):
         user_id=Depends(authenticate),
     ):
         with factory.begin() as session:
+            lock_user(session, user_id)
             item = resolve_character(session, user_id, character_id, allow_archived=True)
             return delete_character(session, user_id, item, revision, replacement_id)
 
@@ -176,6 +181,7 @@ def install_character_routes(app, factory, authenticate):
     @app.put("/v1/characters/{character_id}/worldbooks")
     def character_books(character_id: str, body: BindingInput, user_id=Depends(authenticate)):
         with factory.begin() as session:
+            lock_user(session, user_id)
             item = resolve_character(session, user_id, character_id)
             bind_books(session, user_id, item, body)
             return as_character(session, item)
@@ -223,7 +229,7 @@ def install_character_routes(app, factory, authenticate):
                             }
                         )
                 data["character_book"] = {
-                    "name": item.name + "的世界书",
+                    "name": books[0].name if len(books) == 1 else _fallback_book_name(item.name),
                     "scan_depth": max(book.scan_depth for book in books),
                     "token_budget": min(sum(book.token_budget for book in books), 8000),
                     "recursive_scanning": False,
