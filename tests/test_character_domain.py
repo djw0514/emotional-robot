@@ -374,7 +374,7 @@ def test_legacy_scope_migration_is_per_user_and_preserves_ids(tmp_path):
             ),
             {"cid": "legacy-conv", "uid": a.id},
         )
-    assert migrate(engine) == "0006_character_preset_receipts"
+    assert migrate(engine) == "0008_story"
     assert "characters" in inspect(engine).get_table_names()
     with factory.begin() as session:
         ensure_user_characters(session, ids[0])

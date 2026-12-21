@@ -49,6 +49,7 @@ services:
       ROBOT_MODEL_API_KEY: ""
       ROBOT_MODEL_BASE_URL: https://api.deepseek.com
       ROBOT_MODEL_NAME: deepseek-flash
+      ROBOT_MODEL_CONTEXT_TOKENS: ${ROBOT_MODEL_CONTEXT_TOKENS:-8192}
       ROBOT_MODEL_KEY_FILE: /var/lib/robot/model-keys.key
       ROBOT_DELETION_LEDGER_PATH: /var/lib/robot/deletion-ledger.sqlite
       ROBOT_EMBEDDING_PROVIDER: none

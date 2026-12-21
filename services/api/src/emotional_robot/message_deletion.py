@@ -62,6 +62,7 @@ def source_closure(session, user_id, source_ids, memory_ids=()):
 def apply_message_event(session, event, *, fresh=True):
     """Also used when replaying a snapshot. Tombstones keep source IDs stable."""
     from .characters import bump_context_epoch
+    from .story import remove_story_sources
 
     uid = event["user_id"]
     conv_ids = event.get("conversation_ids", [])
@@ -75,6 +76,7 @@ def apply_message_event(session, event, *, fresh=True):
             )
         )
     sources, ids = source_closure(session, uid, targets, event.get("memory_ids", []))
+    remove_story_sources(session, uid, sources)
     session.execute(
         update(Message)
         .where(Message.user_id == uid, Message.id.in_(sources))

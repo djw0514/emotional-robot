@@ -3,10 +3,13 @@ import { util } from '@kit.ArkTS';
 import { ApplicationStateChangeCallback, common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { ApiClient, ApiError } from '../services/ApiClient';
+import { ConversationTurns, TurnHistory } from '../services/ConversationTurns';
 import { Colors, IconButton, PersonMark, SectionTitle, FieldLabel, primaryAction, secondaryAction, dangerAction,
   inputStyle, areaStyle } from '../components/Appearance';
 import { CompanionManager, previousRolePanel } from '../components/CompanionManager';
-import { CharacterInfo, CharacterStateInfo, ChatMessage, ContextEntry, ContextManifest, ConversationInfo, DeletionJob, MemoryDetail, MemoryEvidence,
+import { StoryManager } from '../components/StoryManager';
+import { CharacterInfo, CharacterStateInfo, ChatMessage, ContextEntry, ContextManifest, ContextOmission, ContextSection,
+  ConversationInfo, DeletionJob, DeletionPreview, InputLimits, MemoryDetail, MemoryEvidence,
   MemoryItem, MemoryList, MemoryVersion, ModelSettingsResult, SettingsResult, StreamPayload, UserInfo } from '../models/Types';
 
 enum Page { Chat, Memories, Characters, Settings }
@@ -33,6 +36,12 @@ struct Index {
   @State private chatPanel: string = '';
   @State private rolePanel: string = '';
   @State private memoryFilter: string = 'all';
+  @State private memoryLoading: boolean = false;
+  @State private memoryError: string = '';
+  @State private hasMoreMemories: boolean = false;
+  @State private hasMoreConversations: boolean = false;
+  @State private hasOlderMessages: boolean = false;
+  @State private earlierLoading: boolean = false;
   @State private addingMemory: boolean = false;
   @State private detailLoading: boolean = false;
   @State private input: string = '';
@@ -47,6 +56,7 @@ struct Index {
   @State private evidence: MemoryEvidence[] = [];
   @State private newMemory: string = '';
   @State private retryAvailable: boolean = false;
+  @State private retryStatus: string = '';
   @State private modelApiKey: string = '';
   @State private modelConfigured: boolean = false;
   @State private modelCanConfigure: boolean = false;
@@ -62,6 +72,12 @@ struct Index {
   @State private characterArchived: boolean = false;
   @State private contextStale: boolean = false;
   @State private contextBudget: string = '';
+  @State private chatToolsVersion: number = 0;
+  @State private messageLimit: number = -1;
+  @State private sceneLimit: number = -1;
+  @State private contextOmissions: string = '';
+  @State private contextStoryCount: number = 0;
+  private limitsLoad: number = 0;
   @State private contextEntries: ContextEntry[] = [];
   @State private contextMemoryCount: number = 0;
   @State private contextCharacterRevision: number = 0;
@@ -76,8 +92,11 @@ struct Index {
   private generation: number = 0;
   private connectionRevision: number = 0;
   private memoryLoad: number = 0;
+  private memoryOffset: number = 0;
+  private earlierLoad: number = 0;
   private detailLoad: number = 0;
-  private pendingText: string = '';
+  private turns: ConversationTurns = new ConversationTurns();
+  @State private pendingText: string = '';
   private pendingClientId: string = '';
   private pendingConversationId: string = '';
   private appContext: common.ApplicationContext | undefined = undefined;
@@ -90,7 +109,7 @@ struct Index {
     onApplicationBackground: (): void => {
       this.foreground = false;
       this.modelApiKey = '';
-      if (this.busy) { this.stopReply('已暂停回复，返回后会同步聊天记录', false); }
+      if (this.busy) { this.suspendReply(); }
     }
   };
 
@@ -107,6 +126,9 @@ struct Index {
     if (this.noticeTimer) { clearTimeout(this.noticeTimer); }
     if (this.scrollTimer) { clearTimeout(this.scrollTimer); }
     this.modelApiKey = '';
+    this.turns = new ConversationTurns();
+    this.clearPending();
+    this.input = '';
     this.generation++;
     this.connectionRevision++;
     this.api.cancel();
@@ -169,7 +191,7 @@ struct Index {
 
   onBackPress(): boolean {
     if (this.tab === Page.Chat && this.chatPanel) {
-      if (!this.working) { this.openChatPanel(''); }
+      if (!this.working) { this.openChatPanel(this.chatPanel === 'story' ? 'tools' : ''); }
       return true;
     }
     if (this.tab === Page.Memories && (this.addingMemory || this.detailId || this.detailLoading)) {
@@ -205,24 +227,78 @@ struct Index {
     this.modelProvider = 'demo';
   }
 
+  private clearPending(): void {
+    this.pendingClientId = '';
+    this.pendingConversationId = '';
+    this.pendingText = '';
+    this.retryAvailable = false;
+    this.retryStatus = '';
+  }
+
+  private clearPendingTurns(): void {
+    this.turns.clearPending();
+    this.clearPending();
+  }
+
+  private pendingId(): string {
+    return this.retryAvailable && this.pendingConversationId === this.conversationId ? this.pendingClientId : '';
+  }
+
+  private parkDraft(): void {
+    const pending: string = this.pendingId();
+    this.turns.park(this.conversationId, {
+      characterId: this.characterId, draft: this.input, clientId: pending,
+      text: pending ? this.pendingText : '', status: pending ? this.retryStatus : ''
+    });
+  }
+
+  private readTurn(id: string): Promise<TurnHistory> {
+    const revision: number = this.connectionRevision;
+    const generation: number = this.generation;
+    return this.turns.read(this.api, id, this.conversationId, this.pendingId(),
+      (): boolean => revision === this.connectionRevision && generation === this.generation);
+  }
+
+  private acceptHistory(history: TurnHistory): void {
+    if (history.clientId && history.clientId === this.pendingId()) {
+      if (history.status === 'completed' || history.status === 'invalidated') {
+        this.clearPending();
+        this.notice = history.status === 'completed' ? '' : '原请求已失效，已清除重试记录';
+      } else if (history.status === 'running') {
+        this.retryStatus = 'running';
+      } else if (['cancelled', 'failed', 'interrupted'].includes(history.status)) {
+        // A terminal run cannot be replayed. Only a deliberate tap may start
+        // another turn with a fresh ID. Never overwrite a newer input draft.
+        this.retryStatus = 'ended';
+      } else {
+        // Unknown or unsupported receipts never justify replacing the key.
+        this.retryStatus = 'unknown';
+      }
+    }
+    this.messages = history.rows;
+    this.hasOlderMessages = history.rows.length >= 200;
+  }
+
   private clearTurn(): void {
     this.chatPanel = '';
     this.contextEntries = [];
     this.contextStale = false;
     this.contextBudget = '';
+    this.contextOmissions = '';
+    this.contextStoryCount = 0;
     this.contextMemoryCount = 0;
     this.contextCharacterRevision = 0;
     this.replyPreview = '';
-    this.pendingClientId = '';
-    this.pendingConversationId = '';
-    this.pendingText = '';
-    this.retryAvailable = false;
+    this.clearPending();
   }
 
   private clearRoleContext(): void {
-    this.memoryLoad++;
+    this.clearMemoryList();
+    this.hasMoreConversations = false;
+    this.hasOlderMessages = false;
+    this.earlierLoad++;
+    this.earlierLoading = false;
     this.clearMemoryDetail();
-    this.memories = [];
     this.newMemory = '';
     this.memoryFilter = 'all';
     this.addingMemory = false;
@@ -234,7 +310,10 @@ struct Index {
   }
 
   private applyConversation(info: ConversationInfo): void {
+    this.earlierLoad++;
+    this.earlierLoading = false;
     this.conversationId = info.id;
+    this.refreshLimits();
     this.characterId = info.character_id || this.characterId;
     const card = this.characters.find((item: CharacterInfo) => item.id === this.characterId);
     this.characterName = card ? card.name : '心伴';
@@ -242,6 +321,17 @@ struct Index {
     this.characterMode = info.mode || (card ? card.mode : 'companion');
     this.sceneDraft = info.scene || '';
     this.sceneRevision = info.scene_revision || 0;
+    const draft = this.turns.take(info.id);
+    if (draft && draft.characterId === this.characterId) {
+      this.input = draft.draft;
+      if (draft.clientId) {
+        this.pendingConversationId = info.id;
+        this.pendingClientId = draft.clientId;
+        this.pendingText = draft.text;
+        this.retryStatus = draft.status;
+        this.retryAvailable = true;
+      }
+    }
   }
 
   private conversationPath(id: string = this.characterId): string {
@@ -259,13 +349,12 @@ struct Index {
       if (revision !== this.connectionRevision) { return; }
       history = [created];
     }
-    const messages: ChatMessage[] = history.length ?
-      await this.api.request<ChatMessage[]>('/v1/conversations/' + history[0].id + '/messages') : [];
+    const messages: TurnHistory = history.length ? await this.readTurn(history[0].id) :
+      { rows: [], clientId: '', status: 'unknown' };
     if (revision !== this.connectionRevision) { return; }
-    const memories = await this.readMemories(id);
-    if (revision !== this.connectionRevision) { return; }
-    // Commit one consistent character scope only after all reads succeed.
+    // Switch role and chat together. The memory panel can load independently.
     this.generation++;
+    this.parkDraft();
     this.clearRoleContext();
     this.input = '';
     this.conversationId = '';
@@ -275,9 +364,10 @@ struct Index {
     this.characterMode = card.mode;
     this.characterArchived = card.archived;
     this.conversations = history;
+    this.hasMoreConversations = history.length >= 100;
     if (history.length) { this.applyConversation(history[0]); }
-    this.messages = messages;
-    this.memories = memories;
+    this.acceptHistory(messages);
+    this.refreshMemories();
     this.scrollToLatest(true);
   }
 
@@ -306,7 +396,10 @@ struct Index {
     const cards = await this.api.request<CharacterInfo[]>('/v1/characters');
     if (revision !== this.connectionRevision) { return; }
     const current = cards.find((item: CharacterInfo) => item.id === this.characterId);
+    this.turns.removeMissingCharacters(cards.map((item: CharacterInfo) => item.id));
     if (!current) {
+      this.clearPending();
+      this.input = '';
       const replacement = cards.find((item: CharacterInfo) => item.is_default && !item.archived) ||
         cards.find((item: CharacterInfo) => !item.archived);
       if (replacement) { await this.loadCharacter(cards, replacement.id, revision); }
@@ -317,12 +410,19 @@ struct Index {
     this.characterArchived = current.archived;
     // Only new conversations inherit a subsequent change of roleplay mode.
     if (!this.conversationId) { this.characterMode = current.mode; }
+    this.refreshLimits();
     this.clearTurn();
   }
 
   private resetAccount(): void {
+    this.working = false;
+    this.chatToolsVersion = 0;
+    this.limitsLoad++;
+    this.messageLimit = -1;
+    this.sceneLimit = -1;
     this.connectionRevision++;
     this.generation++;
+    this.turns = new ConversationTurns();
     this.api.cancel();
     this.api.token = '';
     this.connected = false;
@@ -432,8 +532,8 @@ struct Index {
 
   private async connect(): Promise<void> {
     if (this.working || this.busy) { return; }
-    this.working = true;
     this.resetAccount();
+    this.working = true;
     this.notice = '';
     const revision: number = this.connectionRevision;
     try {
@@ -452,6 +552,7 @@ struct Index {
       if (revision !== this.connectionRevision) { return; }
       this.accountName = info.name;
       this.memoryEnabled = info.memory_enabled;
+      this.chatToolsVersion = info.chat_tools_version || 0;
       this.modeLabel = info.provider === 'demo' ? '演示模式' : 'DeepSeek 对话';
       await this.refreshModelSettings();
       if (revision !== this.connectionRevision) { return; }
@@ -473,14 +574,16 @@ struct Index {
         const store = await preferences.getPreferences(context, { name: 'connection' });
         await store.put('endpoint', endpoint);
         await store.flush();
-      } catch (_) { this.notice = '已连接。地址未能保存，下次需要重新填写'; }
+      } catch (_) {
+        if (revision === this.connectionRevision) { this.notice = '已连接。地址未能保存，下次需要重新填写'; }
+      }
     } catch (error) {
       if (revision === this.connectionRevision) {
         this.resetAccount();
         this.error(error as Error);
       }
     } finally {
-      this.working = false;
+      if (revision === this.connectionRevision) { this.working = false; }
     }
   }
 
@@ -489,47 +592,124 @@ struct Index {
       const revision: number = this.connectionRevision;
       const generation: number = this.generation;
       const id: string = this.conversationId;
-      const checkId = this.retryAvailable && this.pendingConversationId === id ? this.pendingClientId : '';
-      const query = checkId ? '?check_client_id=' + encodeURIComponent(checkId) : '';
-      const rows = await this.api.request<ChatMessage[]>('/v1/conversations/' + id + '/messages' + query);
+      const history = await this.readTurn(id);
       if (revision === this.connectionRevision && generation === this.generation && id === this.conversationId) {
-        if (checkId && checkId === this.pendingClientId &&
-          rows.some((row: ChatMessage) => row.role === 'user' && row.reply_completed === true)) {
-          this.retryAvailable = false;
-          this.pendingClientId = '';
-          this.pendingConversationId = '';
-          this.pendingText = '';
-          if (this.noticeError) { this.notice = ''; }
-        }
-        this.messages = rows;
+        this.acceptHistory(history);
         this.scrollToLatest();
       }
     }
   }
 
-  private async readMemories(character: string): Promise<MemoryItem[]> {
-    const result = await this.api.request<MemoryList>('/v1/memories?status=all&limit=200&character_id=' + encodeURIComponent(character));
-    return result.items;
+  private clearMemoryList(): void {
+    this.memoryLoad++;
+    this.memoryOffset = 0;
+    this.memoryError = '';
+    this.memoryLoading = false;
+    this.hasMoreMemories = false;
+    this.memories = [];
   }
 
-  private async refreshMemories(): Promise<void> {
+  private async changeMemoryFilter(status: string): Promise<void> {
+    if (this.memoryFilter === status) { return; }
+    this.memoryFilter = status;
+    this.clearMemoryList();
+    await this.refreshMemories();
+  }
+
+  private async refreshMemories(append: boolean = false): Promise<void> {
+    if (append && (!this.hasMoreMemories || this.memoryLoading)) { return; }
     const revision: number = this.connectionRevision;
     const load: number = ++this.memoryLoad;
     const character: string = this.characterId;
-    const items = await this.readMemories(character);
-    if (revision === this.connectionRevision && load === this.memoryLoad && character === this.characterId) { this.memories = items; }
+    const status: string = this.memoryFilter;
+    const limit: number = 50;
+    const offset: number = append ? this.memoryOffset : 0;
+    const current = (): boolean => revision === this.connectionRevision && load === this.memoryLoad &&
+      character === this.characterId && status === this.memoryFilter;
+    this.memoryLoading = true;
+    this.memoryError = '';
+    if (!append) { this.hasMoreMemories = false; }
+    try {
+      const result = await this.api.request<MemoryList>('/v1/memories?status=' + encodeURIComponent(status) +
+        '&limit=' + limit + '&offset=' + offset + '&character_id=' + encodeURIComponent(character));
+      if (!current()) { return; }
+      // Offsets count rows returned by the server, including any duplicates
+      // caused by newer memories moving to the front between requests.
+      const seen = new Set<string>(this.memories.map((item: MemoryItem) => item.id));
+      const added = append ? result.items.filter((item: MemoryItem) => !seen.has(item.id)) : result.items;
+      this.memories = append ? this.memories.concat(added) : added;
+      this.memoryOffset = offset + result.items.length;
+      this.hasMoreMemories = result.items.length >= limit && added.length > 0;
+    } catch (error) {
+      if (current()) { this.memoryError = (error as Error).message || '记忆暂时无法加载'; }
+    } finally {
+      if (current()) { this.memoryLoading = false; }
+    }
   }
 
-  private async showHistory(): Promise<void> {
-    if (!this.connected || this.busy || this.working) { return; }
-    this.openChatPanel('history');
+  private async showHistory(append: boolean = false): Promise<void> {
+    if (!this.connected || this.busy || this.working ||
+      (append && (!this.hasMoreConversations || !this.conversations.length))) { return; }
+    if (!append) { this.openChatPanel('history'); }
     this.working = true;
     const revision: number = this.connectionRevision;
+    const character: string = this.characterId;
+    const cursor: string = append ? '&before_id=' + encodeURIComponent(this.conversations[this.conversations.length - 1].id) : '';
     try {
-      const rows = await this.api.request<ConversationInfo[]>(this.conversationPath());
-      if (revision === this.connectionRevision) { this.conversations = rows; }
-    } catch (error) { this.error(error as Error); }
-    finally { this.working = false; }
+      const rows = await this.api.request<ConversationInfo[]>(this.conversationPath(character) + cursor);
+      if (revision !== this.connectionRevision || character !== this.characterId) { return; }
+      const seen = new Set<string>(this.conversations.map((row: ConversationInfo) => row.id));
+      // Older servers can ignore the cursor and return the newest page again.
+      if (append && rows.some((row: ConversationInfo) => seen.has(row.id))) {
+        this.hasMoreConversations = false;
+        this.notice = '无法继续翻页，请确认服务端已更新';
+        return;
+      }
+      this.conversations = append ? this.conversations.concat(rows) : rows;
+      this.hasMoreConversations = rows.length >= 100;
+    } catch (error) {
+      if (revision === this.connectionRevision && character === this.characterId) { this.error(error as Error); }
+    } finally { if (revision === this.connectionRevision) { this.working = false; } }
+  }
+
+  private async loadEarlierMessages(): Promise<void> {
+    if (!this.connected || !this.conversationId || this.busy || this.working ||
+      this.earlierLoading || !this.hasOlderMessages || !this.messages.length) { return; }
+    const revision: number = this.connectionRevision;
+    const generation: number = this.generation;
+    const load: number = ++this.earlierLoad;
+    const id: string = this.conversationId;
+    const cursor: string = this.messages[0].id;
+    const current = (): boolean => revision === this.connectionRevision && load === this.earlierLoad &&
+      generation === this.generation && id === this.conversationId;
+    this.earlierLoading = true;
+    try {
+      const rows = await this.api.request<ChatMessage[]>('/v1/conversations/' + id +
+        '/messages?before_id=' + encodeURIComponent(cursor));
+      if (!current() || !this.messages.length || this.messages[0].id !== cursor) { return; }
+      const seen = new Set<string>(this.messages.map((row: ChatMessage) => row.id));
+      if (rows.some((row: ChatMessage) => seen.has(row.id))) {
+        this.hasOlderMessages = false;
+        this.notice = '无法继续翻页，请确认服务端已更新';
+        return;
+      }
+      this.hasOlderMessages = rows.length >= 200;
+      if (!rows.length) { return; }
+      this.followReplies = false;
+      this.messages = rows.concat(this.messages);
+      // Anchor the boundary after layout, so the user can read upwards.
+      const index: number = rows.length - 1 + (this.hasOlderMessages ? 1 : 0);
+      if (this.appContext) {
+        setTimeout((): void => {
+          if (current() && this.tab === Page.Chat && !this.followReplies &&
+            (!this.chatPanel || this.chatPanel === 'manage')) {
+            this.chatScroller.scrollToIndex(index, false, ScrollAlign.CENTER);
+          }
+        }, 16);
+      }
+    } catch (error) {
+      if (current()) { this.error(error as Error); }
+    } finally { if (load === this.earlierLoad) { this.earlierLoading = false; } }
   }
 
   private async openConversation(id: string): Promise<void> {
@@ -539,11 +719,10 @@ struct Index {
     try {
       const info = await this.api.request<ConversationInfo>('/v1/conversations/' + id);
       if (revision !== this.connectionRevision) { return; }
-      const rows = await this.api.request<ChatMessage[]>('/v1/conversations/' + id + '/messages');
-      if (revision !== this.connectionRevision) { return; }
-      const memories = await this.readMemories(info.character_id || this.characterId);
+      const history = await this.readTurn(id);
       if (revision !== this.connectionRevision) { return; }
       this.generation++;
+      this.parkDraft();
       if (info.character_id && info.character_id !== this.characterId) {
         this.clearRoleContext();
         this.conversations = [info];
@@ -551,11 +730,11 @@ struct Index {
         this.memoryLoad++;
         this.clearTurn();
       }
-      if (id !== this.conversationId) { this.input = ''; }
+      this.input = '';
       this.applyConversation(info);
-      this.messages = rows;
-      this.memories = memories;
       this.notice = '';
+      this.acceptHistory(history);
+      this.refreshMemories();
       this.scrollToLatest(true);
     } catch (error) { this.error(error as Error); }
     finally { this.working = false; }
@@ -570,10 +749,16 @@ struct Index {
         JSON.stringify({ title: new Date().toLocaleString(), character_id: this.characterId }));
       if (revision !== this.connectionRevision) { return; }
       this.generation++;
+      if (this.conversationId) {
+        this.parkDraft();
+        this.input = '';
+      }
       this.clearTurn();
       this.applyConversation(created);
       this.messages = [];
+      this.hasOlderMessages = false;
       this.conversations = [created, ...this.conversations].slice(0, 100);
+      this.hasMoreConversations = this.conversations.length >= 100;
       this.followReplies = true;
       await this.refreshMessages();
       this.notice = this.characterMode === 'roleplay' ? '新对话已开启，角色扮演不使用现实记忆' : '已开始新对话，长期记忆仍然保留';
@@ -584,25 +769,39 @@ struct Index {
     if (!this.connected || this.busy || this.working || !this.foreground) { return; }
     this.working = true;
     try {
+      this.refreshMemories();
       await this.refreshMessages();
-      await this.refreshMemories();
       if (this.detailId && (!preserveEdits || this.detailContent === this.originalMemory)) {
-        await this.selectMemory(this.detailId);
+        const selection = this.selectMemory(this.detailId);
+        // A background refresh of an open detail must not block the next chat turn.
+        if (!preserveEdits) { await selection; }
       }
     } catch (error) { this.error(error as Error); } finally { this.working = false; }
   }
 
-  private stopReply(message: string = '已停止回复', synchronize: boolean = true): void {
-    if (!this.busy) { return; }
+  private cancelPreview(): void {
     this.generation++;
     this.api.cancel();
     this.busy = false;
-    this.retryAvailable = false;
-    if (!this.input.trim()) { this.input = this.pendingText; }
-    this.pendingClientId = '';
     this.replyPreview = '';
     // Partial tokens are previews, not saved replies.
     this.messages = this.messages.filter((item: ChatMessage) => !item.id.startsWith('draft-'));
+  }
+
+  private suspendReply(): void {
+    this.cancelPreview();
+    // The server may have committed even if the last SSE event was lost.
+    // Keep the exact request separate from any text being edited.
+    this.retryStatus = 'unknown';
+    this.retryAvailable = true;
+    this.notice = '已暂停接收，返回后会核对这条消息';
+  }
+
+  private stopReply(message: string = '已停止回复', synchronize: boolean = true): void {
+    if (!this.busy) { return; }
+    this.cancelPreview();
+    if (!this.input.trim()) { this.input = this.pendingText; }
+    this.clearPending();
     this.notice = message;
     if (synchronize) { this.recoverConversation(true); }
   }
@@ -625,18 +824,27 @@ struct Index {
       this.tab = Page.Settings;
       return;
     }
-    if (retry && (!this.retryAvailable || this.pendingConversationId !== this.conversationId)) { return; }
+    if (retry && !this.pendingId()) { return; }
+    if (retry && this.retryStatus === 'running') {
+      await this.recoverConversation(true);
+      return;
+    }
+    if (!retry && this.retryAvailable) {
+      this.notice = '上一条还未确认，请先核对、重试或忽略';
+      return;
+    }
     const text: string = retry ? this.pendingText : this.input.trim();
     if (!text) { return; }
     if (!this.conversationId) {
       await this.createConversation();
       if (!this.conversationId || !this.foreground || !this.connected) { return; }
     }
-    const requestId: string = retry ? this.pendingClientId : this.newRequestId();
+    const requestId: string = retry && this.retryStatus !== 'ended' ? this.pendingClientId : this.newRequestId();
     this.pendingText = text;
     this.pendingClientId = requestId;
     this.pendingConversationId = this.conversationId;
     this.retryAvailable = false;
+    this.retryStatus = '';
     const current: number = ++this.generation;
     this.notice = '';
     this.replyPreview = '';
@@ -656,8 +864,7 @@ struct Index {
         }
       });
       if (current === this.generation) {
-        this.pendingClientId = '';
-        this.pendingText = '';
+        this.clearPending();
         if (this.replyPreview) {
           this.messages = [...this.messages, { id: 'draft-answer-' + requestId, role: 'assistant', content: this.replyPreview }];
         }
@@ -665,10 +872,11 @@ struct Index {
     } catch (error) {
       if (current === this.generation) {
         this.retryAvailable = true;
+        this.retryStatus = 'unknown';
         this.messages = this.messages.filter((item: ChatMessage) => item.id !== 'draft-' + requestId);
-        if (error instanceof ApiError && [400, 401, 403, 404, 409, 413, 422].includes(error.statusCode)) {
-          this.retryAvailable = false;
-          this.pendingClientId = '';
+        if (error instanceof ApiError && [400, 401, 403, 404, 409, 413, 422].includes(error.statusCode) &&
+          !(retry && error.statusCode === 409 && !error.errorCode)) {
+          this.clearPending();
           if (!this.input.trim()) { this.input = text; }
           if (error.errorCode === 'model_key_required') {
             this.modelConfigured = false;
@@ -758,7 +966,8 @@ struct Index {
           JSON.stringify({ revision: this.detailRevision, content: this.detailContent, reason: 'correction' }));
       }
       await this.selectMemory(targetId);
-      await this.refreshMemories();
+      this.clearMemoryList();
+      this.refreshMemories();
       this.notice = '记忆已更新';
     } catch (error) { this.error(error as Error); } finally { this.working = false; }
   }
@@ -772,41 +981,154 @@ struct Index {
       this.newMemory = '';
       this.addingMemory = false;
       this.memoryFilter = 'all';
-      await this.refreshMemories();
+      this.clearMemoryList();
+      this.refreshMemories();
       this.notice = '已记住';
     } catch (error) { this.error(error as Error); } finally { this.working = false; }
+  }
+
+  private async deletionImpact(): Promise<string> {
+    if (this.chatToolsVersion < 1) { return ''; }
+    try {
+      const preview = await this.api.request<DeletionPreview>('/v1/deletion-preview');
+      return '预计清空 ' + preview.conversation_count + ' 个会话中的 ' +
+        preview.reply_count + ' 条助手回复（含开场白）。\n';
+    } catch (_) {
+      return '暂时无法统计受影响的回复数量。\n';
+    }
   }
 
   private async deleteMemory(): Promise<void> {
     if (!this.connected || this.busy || this.working || !this.detailId) { return; }
     const targetId: string = this.detailId;
     this.working = true;
+    const account: number = this.connectionRevision;
     try {
+      const impact = await this.deletionImpact();
+      if (account !== this.connectionRevision || this.detailId !== targetId) { return; }
       const result = await this.getUIContext().getPromptAction().showDialog({
         title: '忘记这条记忆？',
-        message: '将清除这条记忆、关联来源及同源记忆。为避免旧内容再次出现，还会清空该账号所有角色、所有会话中已有的助手回复。此操作无法撤销。',
+        message: impact + '将清除这条记忆、关联来源及同源记忆。为避免旧内容再次出现，还会清空该账号所有角色、所有会话中已有的助手回复。此操作无法撤销。',
         buttons: [{ text: '取消', color: '#50685E' }, { text: '忘记', color: '#AE534D' }]
       });
-      if (result.index !== 1) { return; }
+      if (result.index !== 1 || account !== this.connectionRevision || this.detailId !== targetId) { return; }
       let job = await this.api.request<DeletionJob>('/v1/memories/' + targetId, http.RequestMethod.DELETE);
+      if (account !== this.connectionRevision) { return; }
       // Invalidate local copies immediately, even when the next read fails.
+      this.turns.clearPending();
       this.clearTurn();
       this.clearMemoryDetail();
-      this.memoryLoad++;
-      this.memories = [];
+      this.clearMemoryList();
       this.messages = [];
-      await this.refreshMemories();
+      this.hasOlderMessages = false;
+      this.earlierLoad++;
+      this.earlierLoading = false;
+      this.refreshMemories();
       await this.refreshMessages();
       for (let attempt: number = 0; attempt < 10 && (job.status === 'pending' || job.status === 'running'); attempt++) {
         await new Promise<void>((resolve) => { setTimeout(resolve, 500); });
+        if (account !== this.connectionRevision) { return; }
         job = await this.api.request<DeletionJob>('/v1/deletion-jobs/' + job.id);
       }
+      if (account !== this.connectionRevision) { return; }
       if (job.status === 'failed') {
         this.error(new Error('记忆已停止使用，后台清理失败，请联系服务管理员'));
       } else {
         this.notice = job.status === 'completed' ? '已停止使用，并清理在线存储中的关联内容' : '已停止使用，后台仍在清理';
       }
-    } catch (error) { this.error(error as Error); } finally { this.working = false; }
+    } catch (error) {
+      if (account === this.connectionRevision) { this.error(error as Error); }
+    } finally { if (account === this.connectionRevision) { this.working = false; } }
+  }
+
+  private async refreshLimits(): Promise<void> {
+    const load: number = ++this.limitsLoad;
+    const id: string = this.conversationId;
+    this.messageLimit = -1;
+    this.sceneLimit = -1;
+    if (this.chatToolsVersion < 1 || !id) { return; }
+    try {
+      const limits = await this.api.request<InputLimits>('/v1/conversations/' + id + '/limits');
+      if (load !== this.limitsLoad || id !== this.conversationId) { return; }
+      this.messageLimit = limits.message_bytes;
+      this.sceneLimit = limits.scene_bytes;
+    } catch (_) {
+      // Estimates are optional. The server remains authoritative on send.
+    }
+  }
+
+  private byteLength(text: string): number {
+    let size: number = 0;
+    for (let i: number = 0; i < text.length; i++) {
+      const code: number = text.charCodeAt(i);
+      if (code < 128) { size++; }
+      else if (code < 2048) { size += 2; }
+      else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length &&
+        text.charCodeAt(i + 1) >= 0xdc00 && text.charCodeAt(i + 1) <= 0xdfff) {
+        size += 4;
+        i++;
+      } else { size += 3; }
+    }
+    return size;
+  }
+
+  private budgetHint(scene: boolean): string {
+    const size: number = scene ? this.byteLength(JSON.stringify(this.sceneDraft.trim())) - 2 :
+      this.byteLength(this.input.trim());
+    const limit: number = scene ? this.sceneLimit : this.messageLimit;
+    if (limit < 0 || !this.conversationId) { return ''; }
+    const usage: string = size + ' / ' + limit + ' 字节';
+    if (size > limit) {
+      return usage + (scene ? ' · 场景过长，本轮可能不采用' : ' · 超出预估上限，请缩短消息或角色设定');
+    }
+    return scene ? usage + ' · 历史和消息会占用部分空间' : '本条消息 ' + usage;
+  }
+
+  private omissionHint(manifest: ContextManifest): string {
+    const names: string[] = ['scene', 'summary', 'history', 'worldbook', 'memories', 'story',
+      'relationship', 'persona', 'state', 'examples', 'role_scenario'];
+    const labels: string[] = ['场景', '历史摘录', '近期消息', '世界书', '现实记忆', '剧情约定',
+      '关系阶段', '个人资料', '语气', '对话示例', '角色背景'];
+    const skipped: string[] = [];
+    const reasons: string[] = [];
+    let unmatched: number = 0;
+    let disabled: number = 0;
+    (manifest.omitted || []).forEach((entry: ContextOmission) => {
+      const index: number = names.indexOf(entry.section);
+      if (index === -1) { return; }
+      if (entry.reason === 'budget_exceeded' || entry.reason === 'book_budget_exceeded') {
+        if (!skipped.includes(labels[index])) { skipped.push(labels[index]); }
+      } else if (entry.section === 'worldbook' && entry.reason === 'not_matched') {
+        unmatched++;
+      } else if (entry.section === 'worldbook' && entry.reason === 'disabled') {
+        disabled++;
+      } else {
+        let reason: string = '';
+        if (entry.reason === 'stale_source') { reason = '摘录来源已失效'; }
+        if (entry.reason === 'persona_name_override') { reason = '当前称呼优先于旧记忆'; }
+        if (entry.reason === 'unconfirmed_or_inactive') { reason = '部分记忆未确认或已停用'; }
+        if (entry.reason === 'roleplay_memory_isolation') { reason = '角色扮演不使用现实记忆'; }
+        if (reason && !reasons.includes(reason)) { reasons.push(reason); }
+      }
+    });
+    if (unmatched) { reasons.push('世界书有 ' + unmatched + ' 条未命中关键词'); }
+    if (disabled) { reasons.push('世界书有 ' + disabled + ' 条已停用'); }
+    (manifest.sections || []).forEach((section: ContextSection) => {
+      if (section.name === 'summary' && section.omitted_message_count) {
+        reasons.push('摘录另有 ' + section.omitted_message_count + ' 条消息未放入');
+      }
+    });
+    if (skipped.length > 0) { reasons.unshift('受上下文容量限制，部分内容未采用（' + skipped.join('、') + '）'); }
+    return reasons.join('。');
+  }
+
+  private async storyChanged(): Promise<void> {
+    this.contextEntries = [];
+    this.contextStoryCount = 0;
+    this.contextOmissions = '';
+    this.contextStale = true;
+    this.contextCharacterRevision = 0;
+    this.contextBudget = '';
   }
 
   private async showContext(): Promise<void> {
@@ -818,8 +1140,10 @@ struct Index {
       const manifest = await this.api.request<ContextManifest>('/v1/conversations/' + id + '/context');
       if (id !== this.conversationId || revision !== this.connectionRevision) { return; }
       this.contextStale = manifest.stale === true;
+      this.contextOmissions = this.omissionHint(manifest);
+      this.contextStoryCount = (manifest.sections || []).filter((item: ContextSection) => item.name === 'story').length;
       this.contextBudget = manifest.budget ?
-        '预计输入 ' + manifest.budget.input_tokens + ' / ' + manifest.budget.input_limit + ' tokens' : '';
+        '预计输入 ' + manifest.budget.input_tokens + ' / ' + manifest.budget.input_limit + '（按字节估算）' : '';
       this.contextEntries = manifest.worldbook_entries || [];
       this.contextMemoryCount = manifest.memory_ids ? manifest.memory_ids.length : 0;
       this.contextCharacterRevision = manifest.character_revision || 0;
@@ -836,7 +1160,7 @@ struct Index {
       this.sceneRevision = result.scene_revision || 0;
       this.sceneDraft = result.scene || '';
       this.clearTurn();
-      this.notice = '本次会话说明已保存，新回复会使用新场景';
+      this.notice = '本次会话说明已保存，可在本轮使用中查看是否采用';
     } catch (error) { this.error(error as Error); } finally { this.working = false; }
   }
 
@@ -855,37 +1179,50 @@ struct Index {
     if (!this.connected || this.working || this.busy || (scope !== 'all' && !this.conversationId)) { return; }
     this.working = true;
     const id: string = this.conversationId;
+    const account: number = this.connectionRevision;
     try {
+      const impact = await this.deletionImpact();
+      if (account !== this.connectionRevision || id !== this.conversationId) { return; }
       const title: string = scope === 'all' ? '清空全部聊天？' : scope === 'conversation' ? '删除当前会话？' : '删除这条消息？';
       const answer = await this.getUIContext().getPromptAction().showDialog({ title: title,
-        message: (scope === 'all' ? '将删除该账号所有角色的聊天。' :
+        message: impact + (scope === 'all' ? '将删除该账号所有角色的聊天。' :
           '为避免旧内容再次出现，还会清空该账号所有角色、所有会话中已有的助手回复。') +
-          '关联记忆和摘要会一并清理，角色卡、世界书和独立资料保留。此操作无法撤销。',
+          '关联记忆、剧情约定、互动进度和摘要会一并清理，角色卡、世界书和独立资料保留。此操作无法撤销。',
         buttons: [{ text: '取消', color: '#50685E' }, { text: '删除', color: '#AE534D' }] });
-      if (answer.index !== 1) { return; }
+      if (answer.index !== 1 || account !== this.connectionRevision || id !== this.conversationId) { return; }
       const path: string = scope === 'all' ? '/v1/conversations' : '/v1/conversations/' + id +
         (scope === 'message' ? '/messages/' + messageId : '');
       const deleted = await this.api.request<DeletionJob>(path, http.RequestMethod.DELETE);
+      if (account !== this.connectionRevision) { return; }
       this.generation++;
+      if (scope === 'all') { this.turns = new ConversationTurns(); }
+      else { this.turns.clearPending(); }
       this.clearTurn();
       this.clearMemoryDetail();
-      this.memoryLoad++;
-      this.memories = [];
+      this.clearMemoryList();
       this.messages = [];
+      this.hasOlderMessages = false;
       if (scope !== 'message') {
         this.input = '';
         this.sceneDraft = '';
         this.sceneRevision = 0;
         this.conversationId = '';
         this.conversations = [];
-        this.conversations = await this.api.request<ConversationInfo[]>(this.conversationPath());
+        this.hasMoreConversations = false;
+        const remaining = await this.api.request<ConversationInfo[]>(this.conversationPath());
+        if (account !== this.connectionRevision) { return; }
+        this.conversations = remaining;
+        this.hasMoreConversations = this.conversations.length >= 100;
         if (this.conversations.length) { this.applyConversation(this.conversations[0]); }
       }
+      this.refreshMemories();
       await this.refreshMessages();
-      await this.refreshMemories();
+      if (account !== this.connectionRevision) { return; }
       this.notice = deleted.status === 'completed' ? '已删除并清理关联内容，人物设定已保留' :
         '已停止使用删除内容，关联清理将在后台完成';
-    } catch (error) { this.error(error as Error); } finally { this.working = false; }
+    } catch (error) {
+      if (account === this.connectionRevision) { this.error(error as Error); }
+    } finally { if (account === this.connectionRevision) { this.working = false; } }
   }
 
   @Builder
@@ -951,6 +1288,12 @@ struct Index {
           .id('conversation-' + item.id).enabled(!this.working).onClick(() => { this.openConversation(item.id); })
         }
       }, (item: ConversationInfo) => item.id + ':' + item.scene_revision)
+      if (this.hasMoreConversations) {
+        ListItem() {
+          Button('查看更早的会话').attributeModifier(secondaryAction).id('moreConversations')
+            .enabled(!this.working).onClick(() => { this.showHistory(true); })
+        }
+      }
       ListItem() {
         Column({ space: 10 }) {
           if (this.conversationId) {
@@ -987,6 +1330,11 @@ struct Index {
           .fontSize(14).lineHeight(22).fontColor(Colors.secondary).margin({ bottom: 4 })
         this.toolRow($r('app.media.ic_scene'), '会话场景', '为这次对话补充背景和互动方式',
           (): void => { this.openChatPanel('scene'); }, !!this.conversationId && !this.characterArchived, 'editScene')
+        if (this.characterMode === 'roleplay') {
+          this.toolRow($r('app.media.ic_state'), '剧情与关系',
+            this.chatToolsVersion >= 1 ? '管理这个角色的跨会话约定与互动进度' : '更新后端后可用',
+            (): void => { this.openChatPanel('story'); }, this.chatToolsVersion >= 1 && !!this.conversationId, 'openStory')
+        }
         this.toolRow($r('app.media.ic_book'), '本轮使用', '查看本次回复用到的世界书和记忆',
           (): void => { this.showContext(); }, !!this.conversationId, 'showContext')
         this.toolRow($r('app.media.ic_refresh'), '刷新聊天', '从服务端同步消息和记忆',
@@ -1008,6 +1356,9 @@ struct Index {
           .id('conversationScene').attributeModifier(areaStyle).backgroundColor(Colors.surface)
           .height(180).maxLength(4000).enabled(!this.working)
           .onChange((value: string) => { this.sceneDraft = value; })
+        if (this.sceneLimit >= 0) {
+          Text(this.budgetHint(true)).fontSize(13).lineHeight(20).fontColor(Colors.secondary).width('100%')
+        }
         Button('保存会话说明').attributeModifier(primaryAction).enabled(!this.working && !this.characterArchived)
           .onClick(() => { this.saveScene(); })
       }.padding(16).width('100%').alignItems(HorizontalAlign.Start)
@@ -1026,6 +1377,12 @@ struct Index {
             Text(this.contextEntries.length + ' 条世界书设定 · ' + this.contextMemoryCount + ' 条已确认记忆')
               .fontSize(15).fontColor(Colors.brand)
             if (this.contextBudget) { Text(this.contextBudget).fontSize(13).fontColor(Colors.secondary) }
+            if (this.contextStoryCount > 0) {
+              Text('采用了 ' + this.contextStoryCount + ' 条剧情约定').fontSize(14).fontColor(Colors.brand)
+            }
+            if (this.contextOmissions) {
+              Text(this.contextOmissions).fontSize(13).lineHeight(20).fontColor(Colors.secondary)
+            }
           }.width('100%').padding(18).backgroundColor(Colors.mint).borderRadius(18).alignItems(HorizontalAlign.Start)
           ForEach(this.contextEntries, (entry: ContextEntry) => {
             Row({ space: 10 }) {
@@ -1068,6 +1425,13 @@ struct Index {
   @Builder
   private messageList() {
     List({ space: 14, scroller: this.chatScroller }) {
+      if (this.hasOlderMessages && this.messages.length) {
+        ListItem() {
+          Button(this.earlierLoading ? '加载中…' : '查看更早的消息').attributeModifier(secondaryAction)
+            .id('earlierMessages').enabled(!this.working && !this.busy && !this.earlierLoading)
+            .onClick(() => { this.loadEarlierMessages(); })
+        }
+      }
       if (!this.messages.length && !this.busy) {
         ListItem() {
           Column({ space: 10 }) {
@@ -1106,13 +1470,21 @@ struct Index {
   @Builder
   private composer() {
     Column({ space: 8 }) {
+      if (this.messageLimit >= 0 && this.input.trim().length > 0 && this.conversationId) {
+        Text(this.budgetHint(false)).id('messageBudget').fontSize(12).width('100%')
+          .fontColor(this.byteLength(this.input.trim()) > this.messageLimit ? Colors.danger : Colors.secondary)
+      }
       if (this.retryAvailable && !this.busy) {
         Row({ space: 8 }) {
           Text(this.pendingText).layoutWeight(1).fontSize(14).fontColor(Colors.secondary)
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-          Button('重试上一条').id('retryMessage').fontSize(14).height(40)
+          Button(this.retryStatus === 'running' ? '核对回复' : this.retryStatus === 'ended' ? '重新发送' : '重试上一条')
+            .id('retryMessage').fontSize(14).height(40)
             .fontColor(Colors.brand).backgroundColor(Colors.mint).enabled(!this.working)
             .onClick(() => { this.sendMessage(true); })
+          Button('忽略').id('dismissRetry').height(40).fontSize(14)
+            .fontColor(Colors.secondary).backgroundColor(Colors.surface).enabled(!this.working)
+            .onClick(() => { this.clearPending(); this.notice = ''; })
         }.width('100%')
       }
       if (this.characterArchived) {
@@ -1134,7 +1506,7 @@ struct Index {
             Button({ type: ButtonType.Circle }) {
               Image($r('app.media.ic_send')).width(24).height(24)
             }.width(44).height(44).id('sendMessage').accessibilityText('发送')
-              .backgroundColor(Colors.brand).enabled(!this.working && this.input.trim().length > 0)
+              .backgroundColor(Colors.brand).enabled(!this.working && !this.retryAvailable && this.input.trim().length > 0)
               .onClick(() => { this.sendMessage(); })
           }
         }.alignItems(VerticalAlign.Bottom).width('100%').padding(6)
@@ -1150,6 +1522,16 @@ struct Index {
         this.historyPage()
       } else if (this.chatPanel === 'tools') {
         this.chatTools()
+      } else if (this.chatPanel === 'story') {
+        StoryManager({
+          api: this.api, characterId: this.characterId, characterName: this.characterName,
+          conversationId: this.conversationId, archived: this.characterArchived,
+          onBack: (): void => { this.openChatPanel('tools'); },
+          onChanged: (): Promise<void> => this.storyChanged(),
+          onWorking: (working: boolean): void => { this.working = working; },
+          onNotice: (text: string): void => { this.notice = text; },
+          onError: (error: Error): void => { this.error(error); }
+        }).layoutWeight(1).width('100%')
       } else if (this.chatPanel === 'scene') {
         this.scenePage()
       } else if (this.chatPanel === 'context') {
@@ -1183,8 +1565,11 @@ struct Index {
       }
       if (!this.addingMemory) {
         IconButton({ icon: $r('app.media.ic_refresh'), label: '刷新记忆',
-          action: (): void => { this.recoverConversation(); } })
-          .id('refreshMemories').enabled(!this.working && !this.busy && !this.detailLoading)
+          action: (): void => {
+            this.refreshMemories();
+            if (this.detailId) { this.selectMemory(this.detailId); }
+          } })
+          .id('refreshMemories').enabled(!this.working && !this.busy && !this.detailLoading && !this.memoryLoading)
       }
       if (!this.addingMemory && !this.detailId && !this.detailLoading && !this.characterArchived) {
         IconButton({ icon: $r('app.media.ic_add'), label: '添加记忆', filled: true,
@@ -1263,7 +1648,7 @@ struct Index {
       .fontWeight(this.memoryFilter === status ? FontWeight.Bold : FontWeight.Normal)
       .backgroundColor(this.memoryFilter === status ? Colors.surface : Color.Transparent)
       .fontColor(this.memoryFilter === status ? Colors.brand : Colors.secondary)
-      .borderRadius(12).id('filter-' + status).onClick(() => { this.memoryFilter = status; })
+      .borderRadius(12).id('filter-' + status).onClick(() => { this.changeMemoryFilter(status); })
   }
 
   @Builder
@@ -1300,7 +1685,7 @@ struct Index {
           this.memoryFilterButton('superseded', '已替代')
         }.width('100%').padding(4).backgroundColor(Colors.mint).borderRadius(16)
       }
-      if (this.visibleMemories().length === 0) {
+      if (!this.memoryLoading && !this.memoryError && this.visibleMemories().length === 0) {
         ListItem() {
           Column({ space: 10 }) {
             Image($r('app.media.ic_memory')).width(36).height(36)
@@ -1328,6 +1713,25 @@ struct Index {
             .enabled(!this.busy && !this.working).onClick(() => { this.selectMemory(item.id); })
         }
       }, (item: MemoryItem) => item.id + ':' + item.revision + ':' + item.status)
+      if (this.memoryLoading) {
+        ListItem() {
+          Text('正在读取记忆…').fontSize(14).fontColor(Colors.secondary).textAlign(TextAlign.Center)
+            .width('100%').padding(16)
+        }
+      } else if (this.memoryError) {
+        ListItem() {
+          Column({ space: 10 }) {
+            Text(this.memoryError).fontSize(14).lineHeight(20).fontColor(Colors.secondary)
+            Button('重新加载记忆').id('retryMemories').attributeModifier(secondaryAction)
+              .onClick(() => { this.refreshMemories(this.hasMoreMemories); })
+          }.width('100%').padding({ top: 12, bottom: 20 })
+        }
+      } else if (this.hasMoreMemories) {
+        ListItem() {
+          Button('查看更多记忆').id('moreMemories').attributeModifier(secondaryAction)
+            .onClick(() => { this.refreshMemories(true); })
+        }
+      }
     }.layoutWeight(1).width('100%').padding({ left: 16, right: 16, bottom: 16 })
   }
 

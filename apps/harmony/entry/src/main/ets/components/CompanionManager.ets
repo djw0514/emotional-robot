@@ -282,17 +282,32 @@ export struct CompanionManager {
   private async exchangeCard(importing: boolean): Promise<void> {
     await this.run(async (): Promise<void> => {
       if (importing) {
+        if (!this.cardJson.trim()) { return; }
+        const token: string = this.api.token;
         let card: CharacterCardV2;
         try { card = JSON.parse(this.cardJson) as CharacterCardV2; }
         catch (_) { throw new Error('无法读取 JSON，请检查括号、引号和逗号'); }
         if (!card || card.spec !== 'chara_card_v2' || !card.data) { throw new Error('请选择 V2 格式的角色卡'); }
         const result = await this.api.request<CharacterImportResult>('/v1/characters/import', http.RequestMethod.POST,
           JSON.stringify({ card: card }));
-        this.fillCharacter(result.character);
-        await this.reload(true);
-        await this.onChanged();
+        if (!this.mounted || token !== this.api.token) { return; }
+        // The server already created the card and any embedded book. Finish the
+        // import now, so a failed follow-up GET can only be retried as a read.
         this.cardJson = '';
         this.panel = '';
+        this.fillCharacter(result.character);
+        this.characters = [result.character, ...this.characters.filter((row: CharacterInfo) => row.id !== result.character.id)];
+        try {
+          await this.reload(true);
+          if (!this.mounted || token !== this.api.token) { return; }
+          await this.onChanged();
+        } catch (_) {
+          if (this.mounted && token === this.api.token) {
+            this.onNotice('角色卡已导入。列表刷新失败，请点击刷新，无需再次导入。');
+          }
+          return;
+        }
+        if (!this.mounted || token !== this.api.token) { return; }
         if (result.warnings.length) {
           this.onNotice('已导入，' + result.warnings.length + ' 项提示：' + result.warnings[0]);
         } else { this.onNotice('角色卡已导入，可选择开始聊天'); }

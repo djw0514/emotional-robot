@@ -1,4 +1,5 @@
 export interface UserInfo {
+  chat_tools_version?: number;
   id: string;
   name: string;
   memory_enabled: boolean;
@@ -150,7 +151,29 @@ export interface ContextBudget {
   input_limit: number;
 }
 
+export interface InputLimits {
+  message_bytes: number;
+  scene_bytes: number;
+}
+
+export interface DeletionPreview {
+  conversation_count: number;
+  reply_count: number;
+}
+
+export interface ContextOmission {
+  section: string;
+  reason: string;
+}
+
+export interface ContextSection {
+  name: string;
+  omitted_message_count?: number;
+}
+
 export interface ContextManifest {
+  omitted?: ContextOmission[];
+  sections?: ContextSection[];
   budget?: ContextBudget;
   stale?: boolean;
   character_id?: string;

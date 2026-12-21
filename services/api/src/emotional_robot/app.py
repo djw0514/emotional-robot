@@ -1,32 +1,31 @@
-import asyncio
 import ipaddress
-import json
 import time
-from contextlib import aclosing, asynccontextmanager
+from contextlib import asynccontextmanager
 
-import anyio
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select, tuple_
 
 from .character_routes import install_character_routes
 from .characters import (
     bump_context_epoch,
-    character_fields,
     ensure_user_characters,
     get_context_epoch,
+    lock_user,
     resolve_character,
 )
+from .chat_runs import RUN_SECONDS, available_conversation, prepare_turn
+from .chat_stream import ChatStreamingResponse
 from .config import Settings
 from .db import make_database
 from .embeddings import make_embedder
 from .ledger import DeletionLedger, replay_deletions
 from .memory import add_memory, as_memory, bump_epoch, owned, patch_memory, request_deletion
 from .message_deletion import request_message_deletion
-from .model_check import check_model, failure_code
+from .model_check import check_model
 from .model_keys import KeyStoreError, KeyVersionConflict, ModelKeyStore
 from .models import (
     CharacterState,
@@ -40,8 +39,8 @@ from .models import (
     Task,
     User,
 )
-from .prompt_builder import PromptBudgetError, build_prompt
-from .providers import CompatibleProvider, ProviderError, make_provider
+from .prompt_builder import input_limits
+from .providers import CompatibleProvider, make_provider
 from .retrieval import Retriever
 from .schemas import (
     ConversationInput,
@@ -53,33 +52,9 @@ from .schemas import (
     SettingsPatch,
 )
 from .security import seed_demo, token_digest
-from .state_engine import initial_state, normalize_state, state_label, update_state
-from .summaries import as_summary, refresh_summary
-from .worker import Worker
-from .worldbook import activate_entries
-
-
-class ChatStreamingResponse(StreamingResponse):
-    def __init__(self, iterator, close_run):
-        super().__init__(
-            iterator,
-            media_type="text/event-stream",
-            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-        )
-        self.close_run = close_run
-
-    async def __call__(self, scope, receive, send):
-        try:
-            await super().__call__(scope, receive, send)
-        finally:
-            # A disconnect can cancel send() while the iterator is suspended at
-            # yield, including before its first event. Close both the iterator
-            # and its database run even when no exception reaches events().
-            try:
-                with anyio.CancelScope(shield=True):
-                    await self.body_iterator.aclose()
-            finally:
-                self.close_run()
+from .state_engine import initial_state, normalize_state, state_label
+from .story_routes import install_story_routes
+from .worker import Worker, cancel_pending_extractions
 
 
 def create_app(settings: Settings | None = None, provider=None, embedder=None):
@@ -155,19 +130,8 @@ def create_app(settings: Settings | None = None, provider=None, embedder=None):
             ensure_user_characters(session, user.id)
             return user.id
 
-    def lock_user(session, user_id):
-        # Portable write lock, including SQLite where SELECT FOR UPDATE is ignored.
-        session.execute(
-            update(User).where(User.id == user_id).values(memory_epoch=User.memory_epoch)
-        )
-
     install_character_routes(app, factory, authenticate)
-
-    def available_conversation(session, conversation_id, user_id):
-        item = owned(session, Conversation, conversation_id, user_id)
-        if item.deleted:
-            raise HTTPException(404, "会话已删除")
-        return item
+    install_story_routes(app, factory, authenticate, ledger)
 
     def conversation_view(item):
         return {
@@ -254,6 +218,7 @@ def create_app(settings: Settings | None = None, provider=None, embedder=None):
                 "id": user.id,
                 "name": user.name,
                 "memory_enabled": user.memory_enabled,
+                "chat_tools_version": 1,
                 "provider": settings.provider,
             }
 
@@ -262,6 +227,9 @@ def create_app(settings: Settings | None = None, provider=None, embedder=None):
         with factory.begin() as session:
             lock_user(session, user_id)
             user = session.get(User, user_id)
+            # A database upgraded while paused can still contain old extractions.
+            if not user.memory_enabled or not body.memory_enabled:
+                cancel_pending_extractions(session, user_id)
             user.memory_enabled = body.memory_enabled
             bump_epoch(session, user_id)
             return {"memory_enabled": user.memory_enabled}
@@ -301,7 +269,9 @@ def create_app(settings: Settings | None = None, provider=None, embedder=None):
             return conversation_view(item)
 
     @app.get("/v1/conversations")
-    def conversations(character_id: str | None = None, user_id=Depends(authenticate)):
+    def conversations(
+        character_id: str | None = None, before_id: str | None = None, user_id=Depends(authenticate)
+    ):
         with factory() as session:
             stmt = select(Conversation).where(
                 Conversation.user_id == user_id, Conversation.deleted.is_(False)
@@ -309,10 +279,73 @@ def create_app(settings: Settings | None = None, provider=None, embedder=None):
             if character_id:
                 character = resolve_character(session, user_id, character_id, allow_archived=True)
                 stmt = stmt.where(Conversation.character_id == character.id)
+            if before_id is not None:
+                anchor = available_conversation(session, before_id, user_id)
+                if character_id and anchor.character_id != character.id:
+                    raise HTTPException(404, "会话不存在")
+                stmt = stmt.where(
+                    tuple_(Conversation.created_at, Conversation.id)
+                    < (anchor.created_at, anchor.id)
+                )
             return [
                 conversation_view(c)
-                for c in session.scalars(stmt.order_by(Conversation.created_at.desc()).limit(100))
+                for c in session.scalars(
+                    stmt.order_by(Conversation.created_at.desc(), Conversation.id.desc()).limit(100)
+                )
             ]
+
+    @app.get("/v1/conversations/{conversation_id}/receipts/{client_id}")
+    def receipt(conversation_id: str, client_id: str, user_id=Depends(authenticate)):
+        with factory() as session:
+            available_conversation(session, conversation_id, user_id)
+            row = session.execute(
+                select(ChatRun.status, ChatRun.created_at).where(
+                    ChatRun.user_id == user_id,
+                    ChatRun.conversation_id == conversation_id,
+                    ChatRun.client_id == client_id,
+                )
+            ).first()
+            if not row:
+                return {"status": "unknown"}
+            if row.status == "running" and row.created_at <= time.time() - RUN_SECONDS:
+                return {"status": "interrupted"}
+            return {"status": row.status}
+
+    @app.get("/v1/conversations/{conversation_id}/limits")
+    def limits(conversation_id: str, user_id=Depends(authenticate)):
+        with factory() as session:
+            chat = available_conversation(session, conversation_id, user_id)
+            card = resolve_character(session, user_id, chat.character_id, allow_archived=True)
+            persona = session.get(Persona, user_id)
+            return input_limits(
+                {
+                    "name": card.name,
+                    "description": card.description,
+                    "personality": card.personality,
+                    "mode": chat.mode,
+                },
+                {
+                    "name": (persona.name if persona else "") or session.get(User, user_id).name,
+                    "name_explicit": bool(persona and persona.name_explicit),
+                },
+                settings.model_context_tokens,
+            )
+
+    @app.get("/v1/deletion-preview")
+    def deletion_preview(user_id=Depends(authenticate)):
+        # The current message/real-memory deletion policy clears all assistant echoes.
+        with factory() as session:
+            chats, replies = session.execute(
+                select(
+                    func.count(func.distinct(Message.conversation_id)), func.count(Message.id)
+                ).where(
+                    Message.user_id == user_id,
+                    Message.role == "assistant",
+                    Message.deleted.is_(False),
+                    Message.content != "",
+                )
+            ).one()
+            return {"conversation_count": chats, "reply_count": replies}
 
     @app.get("/v1/conversations/{conversation_id}")
     def conversation_detail(conversation_id: str, user_id=Depends(authenticate)):
@@ -428,6 +461,7 @@ def create_app(settings: Settings | None = None, provider=None, embedder=None):
     def messages(
         conversation_id: str,
         check_client_id: str | None = Query(None, min_length=1, max_length=100),
+        before_id: str | None = None,
         user_id=Depends(authenticate),
     ):
         with factory() as session:
@@ -444,15 +478,20 @@ def create_app(settings: Settings | None = None, provider=None, embedder=None):
                         ChatRun.status == "completed",
                     )
                 )
-            rows = session.scalars(
-                select(Message)
-                .where(
-                    Message.user_id == user_id,
-                    Message.conversation_id == conversation_id,
-                    Message.deleted.is_(False),
+            stmt = select(Message).where(
+                Message.user_id == user_id,
+                Message.conversation_id == conversation_id,
+                Message.deleted.is_(False),
+            )
+            if before_id is not None:
+                anchor = owned(session, Message, before_id, user_id)
+                if anchor.conversation_id != conversation_id or anchor.deleted:
+                    raise HTTPException(404, "消息不存在")
+                stmt = stmt.where(
+                    tuple_(Message.created_at, Message.id) < (anchor.created_at, anchor.id)
                 )
-                .order_by(Message.created_at.desc())
-                .limit(200)
+            rows = session.scalars(
+                stmt.order_by(Message.created_at.desc(), Message.id.desc()).limit(200)
             )
             return [
                 {
@@ -508,7 +547,7 @@ def create_app(settings: Settings | None = None, provider=None, embedder=None):
             if status != "all":
                 stmt = stmt.where(Memory.status == status)
             rows = session.scalars(
-                stmt.order_by(Memory.pinned.desc(), Memory.updated_at.desc())
+                stmt.order_by(Memory.pinned.desc(), Memory.updated_at.desc(), Memory.id.desc())
                 .offset(offset)
                 .limit(limit)
             )
@@ -632,283 +671,7 @@ def create_app(settings: Settings | None = None, provider=None, embedder=None):
     @app.post("/v1/conversations/{conversation_id}/messages")
     def chat(conversation_id: str, body: MessageInput, user_id=Depends(authenticate)):
         user_provider = provider_for_user(user_id)
-        with factory() as preview:
-            mode = available_conversation(preview, conversation_id, user_id).mode
-        query_vector = retriever.prepare(body.content) if mode == "companion" else None
-        with factory.begin() as session:
-            lock_user(session, user_id)
-            conversation = available_conversation(session, conversation_id, user_id)
-            character = resolve_character(session, user_id, conversation.character_id)
-            user = session.get(User, user_id)
-            context_epoch = get_context_epoch(session, user_id)
-            run = session.scalar(
-                select(ChatRun).where(
-                    ChatRun.conversation_id == conversation_id, ChatRun.client_id == body.client_id
-                )
-            )
-            replay = False
-            if run:
-                source = session.get(Message, run.user_message_id)
-                if source.content != body.content:
-                    raise HTTPException(409, "此请求编号已用于其他消息")
-                if (
-                    run.status != "completed"
-                    or run.memory_epoch != user.memory_epoch
-                    or run.context_epoch != context_epoch
-                ):
-                    raise HTTPException(409, "此请求进行中、已中断或记忆已变化，请刷新后重新发送")
-                replay = True
-            else:
-                # Runs lost to disconnects or crashes cannot block a conversation forever.
-                session.execute(
-                    update(ChatRun)
-                    .where(
-                        ChatRun.conversation_id == conversation_id,
-                        ChatRun.status == "running",
-                        ChatRun.created_at < time.time() - 180,
-                    )
-                    .values(status="interrupted")
-                )
-                if session.scalar(
-                    select(func.count())
-                    .select_from(ChatRun)
-                    .where(ChatRun.conversation_id == conversation_id, ChatRun.status == "running")
-                ):
-                    raise HTTPException(409, "请等待当前回复结束或取消后再发送")
-                message = Message(
-                    conversation_id=conversation_id,
-                    user_id=user_id,
-                    client_id=body.client_id,
-                    role="user",
-                    content=body.content,
-                    memory_allowed=body.remember
-                    and user.memory_enabled
-                    and conversation.mode == "companion",
-                )
-                session.add(message)
-                session.flush()
-                if message.memory_allowed:
-                    session.add(
-                        Task(
-                            user_id=user_id,
-                            kind="extract",
-                            dedupe_key=message.id,
-                            payload={
-                                "message_id": message.id,
-                                "requires_confirmation": settings.provider != "demo",
-                            },
-                        )
-                    )
-                run = ChatRun(
-                    user_id=user_id,
-                    conversation_id=conversation_id,
-                    client_id=body.client_id,
-                    user_message_id=message.id,
-                    status="running",
-                    memory_epoch=user.memory_epoch,
-                    context_epoch=context_epoch,
-                )
-                session.add(run)
-                session.flush()
-            run_id, epoch, saved_content = run.id, run.memory_epoch, run.content
-            memory_rows = (
-                [
-                    as_memory(m)
-                    for m in session.scalars(
-                        select(Memory).where(
-                            Memory.id.in_(run.memory_ids),
-                            Memory.user_id == user_id,
-                            Memory.status == "active",
-                        )
-                    )
-                ]
-                if replay
-                else retriever.search(
-                    session, user_id, conversation.character_id, body.content, vector=query_vector
-                )["items"]
-                if conversation.mode == "companion"
-                else []
-            )
-            memory_refs = [
-                {
-                    "id": m["id"],
-                    "content": m["content"],
-                    "revision": m["revision"],
-                    "predicate": m["predicate"],
-                }
-                for m in memory_rows
-            ]
-            history = list(
-                session.scalars(
-                    select(Message)
-                    .where(
-                        Message.conversation_id == conversation_id,
-                        Message.context_allowed.is_(True),
-                        Message.deleted.is_(False),
-                    )
-                    .order_by(Message.created_at.desc())
-                    .limit(200)
-                )
-            )
-            history.reverse()
-            recent = [
-                {
-                    "id": item.id,
-                    "role": item.role,
-                    "content": item.content,
-                    "created_at": item.created_at,
-                    "origin": item.origin,
-                }
-                for item in history
-            ]
-            character_data = {
-                **character_fields(character),
-                "id": character.id,
-                "revision": character.revision,
-                "mode": conversation.mode,
-            }
-            persona = session.get(Persona, user_id)
-            persona_data = (
-                {
-                    "name": persona.name or user.name,
-                    "description": persona.description,
-                    "revision": persona.revision,
-                    "name_explicit": getattr(persona, "name_explicit", False),
-                }
-                if persona
-                else {"name": user.name}
-            )
-            state = session.get(CharacterState, (user_id, character.id))
-            state_values = update_state(state.values if state else {}, body.content)
-            summary = refresh_summary(session, user_id, conversation, context_epoch)
-            try:
-                bundle = build_prompt(
-                    character=character_data,
-                    history=[{"id": run.user_message_id, "role": "user", "content": body.content}]
-                    if replay
-                    else recent[-20:],
-                    world_entries=activate_entries(session, user_id, character.id, recent),
-                    memories=memory_refs,
-                    persona=persona_data,
-                    scene=conversation.scene,
-                    summary=as_summary(summary) if summary else None,
-                    state=state_values,
-                    context_epoch=context_epoch,
-                )
-            except PromptBudgetError:
-                raise HTTPException(422, "上下文超出预算，请缩短本条消息或角色设定") from None
-            if not replay:
-                included = set(bundle.manifest["memory_ids"])
-                memory_refs = [item for item in memory_refs if item["id"] in included]
-                run.prompt_manifest = bundle.manifest
-                session.flush()
-
-        def valid():
-            with factory() as session:
-                return (
-                    session.get(User, user_id).memory_epoch == epoch
-                    and get_context_epoch(session, user_id) == context_epoch
-                )
-
-        def finish(status, content=""):
-            with factory.begin() as session:
-                lock_user(session, user_id)
-                current = session.get(ChatRun, run_id)
-                if current.status != "running":
-                    return False
-                if (
-                    session.get(User, user_id).memory_epoch != epoch
-                    or get_context_epoch(session, user_id) != context_epoch
-                ):
-                    current.status = "invalidated"
-                    return False
-                current.status, current.content = status, content
-                if status == "completed":
-                    current.memory_ids = [m["id"] for m in memory_refs]
-                    session.add(
-                        Message(
-                            conversation_id=conversation_id,
-                            user_id=user_id,
-                            role="assistant",
-                            content=content,
-                            memory_allowed=False,
-                        )
-                    )
-                    role_state = session.get(CharacterState, (user_id, character.id))
-                    values = state_values
-                    if role_state is None:
-                        session.add(
-                            CharacterState(
-                                user_id=user_id, character_id=character.id, values=values
-                            )
-                        )
-                    else:
-                        role_state.values, role_state.revision = values, role_state.revision + 1
-                        role_state.updated_at = time.time()
-                return True
-
-        async def events():
-            sequence = 0
-
-            def encode(event, data):
-                nonlocal sequence
-                sequence += 1
-                payload = {"request_id": run_id, "sequence": sequence, **data}
-                return f"id: {run_id}:{sequence}\nevent: {event}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
-
-            output = []
-            try:
-                yield encode("accepted", {"replayed": replay})
-                if not valid():
-                    raise ProviderError("context_changed")
-                if replay:
-                    if not valid():
-                        raise ProviderError("context_changed")
-                    yield encode("token", {"text": saved_content})
-                else:
-                    upstream = (
-                        user_provider.stream_messages(
-                            bundle.messages, history=recent, memories=memory_refs
-                        )
-                        if isinstance(user_provider, CompatibleProvider)
-                        else user_provider.stream(recent, memory_refs)
-                    )
-                    async with aclosing(upstream) as stream:
-                        async for token in stream:
-                            if not valid():
-                                raise ProviderError("context_changed")
-                            output.append(token)
-                            yield encode("token", {"text": token})
-                    if not finish("completed", "".join(output)):
-                        raise ProviderError("context_changed")
-                yield encode(
-                    "completed",
-                    {"memory_ids": [m["id"] for m in memory_refs], "context_epoch": context_epoch},
-                )
-            except asyncio.CancelledError:
-                if not replay:
-                    finish("cancelled")
-                raise
-            except Exception as exc:
-                if not replay:
-                    finish("failed")
-                balance_error = failure_code(exc) == "insufficient_balance"
-                yield encode(
-                    "error",
-                    {
-                        "code": "model_balance_insufficient"
-                        if balance_error
-                        else "response_interrupted",
-                        "message": "模型账户余额不足，请核对余额或更换 API Key。"
-                        if balance_error
-                        else "回复中断，请检查连接或刷新记忆后重试。",
-                    },
-                )
-
-        def close_run():
-            if not replay:
-                finish("cancelled")
-
-        return ChatStreamingResponse(events(), close_run)
+        turn = prepare_turn(factory, settings, retriever, user_id, conversation_id, body)
+        return ChatStreamingResponse(factory, turn, user_provider)
 
     return app

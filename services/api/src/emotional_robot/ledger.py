@@ -60,13 +60,30 @@ class DeletionLedger:
                 message_ids=sorted(message_ids),
                 conversation_ids=sorted(conversation_ids or []),
             )
+        self._append(event)
+        return event["id"]
+
+    def record_story(self, user_id, character_id, action, *, note_id=None, sources=()):
+        self.ensure()
+        event = {
+            "id": str(uuid.uuid4()),
+            "kind": "story",
+            "user_id": user_id,
+            "character_id": character_id,
+            "action": action,
+            "note_id": note_id,
+            "source_message_ids": sorted(sources),
+        }
+        self._append(event)
+        return event
+
+    def _append(self, event):
         with closing(sqlite3.connect(self.path, timeout=30)) as db, db:
             db.execute("PRAGMA synchronous=FULL")
             db.execute(
                 "INSERT INTO deletions VALUES (?, ?, ?)",
                 (event["id"], time.time(), json.dumps(event)),
             )
-        return event["id"]
 
     def events(self):
         if not self.path.exists():
@@ -89,6 +106,11 @@ def replay_deletions(factory, ledger):
                 ).rowcount
                 != 1
             ):
+                continue
+            if event.get("kind") == "story":
+                from .story import apply_story_event
+
+                applied += int(apply_story_event(session, event))
                 continue
             ids = event["memory_ids"]
             if session.scalar(

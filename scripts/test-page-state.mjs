@@ -26,7 +26,9 @@ const managerMethods = managerSource.slice(0, managerSource.indexOf('  @Builder'
   .replace(/import[\s\S]*?from '[^']+';/g, '')
   .replace(/@Component|@State\s*|@Prop\s*|@Link\s*|@Watch\('[^']+'\)\s*/g, '')
   .replace('export struct CompanionManager', 'export class CompanionManager');
-const compiled = ts.transpileModule(stubs + managerMethods + '\n}\n' + methods + '\n}\nexport { Page, util };', {
+const turnMethods = readFileSync(new URL('../apps/harmony/entry/src/main/ets/services/ConversationTurns.ets', import.meta.url), 'utf8')
+  .replace(/import[\s\S]*?from '[^']+';/g, '');
+const compiled = ts.transpileModule(stubs + turnMethods + managerMethods + '\n}\n' + methods + '\n}\nexport { Page, util };', {
   compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.ES2020 },
   reportDiagnostics: true,
 });
@@ -53,6 +55,70 @@ function setup() {
   };
   return page;
 }
+
+test('input hints count UTF-8 bytes, escaping scenes, and drop estimates from a previous chat', async () => {
+  const page = setup();
+  page.chatToolsVersion = 1;
+  const stale = deferred();
+  page.api.request = path => path.includes('/conversation/') ? stale.promise : { message_bytes: 8, scene_bytes: 12 };
+  const older = page.refreshLimits();
+  page.conversationId = 'new';
+  await page.refreshLimits();
+  stale.resolve({ message_bytes: 500, scene_bytes: 600 });
+  await older;
+  page.input = '  海🌊! ';
+  assert.match(page.budgetHint(false), /8 \/ 8 字节/);
+  page.input += '白';
+  assert.match(page.budgetHint(false), /超出/);
+  page.sceneDraft = ' 海"\n🌊 ';
+  assert.match(page.budgetHint(true), /11 \/ 12 字节/);
+  page.resetAccount();
+  assert.equal(page.budgetHint(true), '');
+});
+
+test('the context explains omissions without including private text', () => {
+  const page = setup();
+  const hint = page.omissionHint({
+    omitted: [
+      { section: 'story', reason: 'budget_exceeded', content: 'private' },
+      { section: 'scene', reason: 'budget_exceeded' },
+      { section: 'worldbook', reason: 'not_matched' },
+      { section: 'worldbook', reason: 'disabled' },
+      { section: 'memories', reason: 'roleplay_memory_isolation' },
+    ],
+    sections: [{ name: 'summary', omitted_message_count: 12 }],
+  });
+  for (const label of ['剧情约定', '场景', '1 条未命中', '已停用', '现实记忆', '12 条消息']) {
+    assert.ok(hint.includes(label), label);
+  }
+  assert.doesNotMatch(hint, /private/);
+});
+
+test('deletion shows the affected replies and never proceeds after cancellation or account change', async () => {
+  for (const memory of [false, true]) {
+    const page = setup();
+    page.chatToolsVersion = 1;
+    page.detailId = 'memory';
+    const calls = [];
+    page.api.request = async (path, method) => {
+      calls.push([path, method]);
+      return { conversation_count: 4, reply_count: 19 };
+    };
+    let message = '';
+    page.getUIContext = () => ({ getPromptAction: () => ({ showDialog: async options => {
+      message = options.message;
+      if (memory) {
+        page.resetAccount();
+        page.working = true;
+      }
+      return { index: memory ? 1 : 0 };
+    } }) });
+    if (memory) { await page.deleteMemory(); } else { await page.deleteChat('all'); }
+    assert.match(message, /4 个会话中的 19 条助手回复/);
+    assert.deepEqual(calls, [['/v1/deletion-preview', undefined]]);
+    assert.equal(page.working, memory);
+  }
+});
 
 test('failed delivery retries with the original client ID and reloads saved history', async () => {
   const page = setup();
@@ -1013,7 +1079,7 @@ test('a failed role switch keeps the original history, role and retry scope', as
   assert.equal(page.retryAvailable, true);
 });
 
-test('a failed final memory read rolls back both role and conversation switches', async () => {
+test('a failed memory read only affects the memory panel after a role or conversation switch', async () => {
   for (const target of ['character', 'history']) {
     const page = setup();
     page.characters = [character('companion', 'companion')];
@@ -1030,14 +1096,209 @@ test('a failed final memory read rolls back both role and conversation switches'
       return info;
     };
     if (target === 'character') { await page.chooseCharacter('other'); } else { await page.openConversation('next'); }
-    assert.equal(page.notice, '记忆请求失败');
-    assert.equal(page.characterId, 'companion');
-    assert.equal(page.conversationId, 'conversation');
-    assert.equal(page.input, '先别清掉');
-    assert.equal(page.retryAvailable, true);
-    assert.equal(page.messages[0].id, 'original');
-    assert.equal(page.memories[0].id, 'own-memory');
+    assert.equal(page.memoryError, '记忆请求失败');
+    assert.equal(page.notice, '');
+    assert.equal(page.characterId, 'other');
+    assert.equal(page.conversationId, 'next');
+    assert.equal(page.input, '');
+    assert.equal(page.retryAvailable, false);
+    assert.equal(page.messages[0].id, 'new');
+    assert.deepEqual(page.memories, []);
+    assert.equal(page.working, false);
+    page.api.request = async () => ({ items: [{ id: 'next-memory' }] });
+    await page.refreshMemories();
+    assert.equal(page.memoryError, '');
+    assert.equal(page.memories[0].id, 'next-memory');
   }
+});
+
+test('a slow memory read cannot block sign-in, sending or a later sign-out', async () => {
+  const page = setup();
+  page.endpoint = 'http://127.0.0.1:8000';
+  page.connectionToken = 'own-token';
+  const response = deferred();
+  page.api.request = async path => {
+    if (path === '/v1/me') { return { provider: 'demo', memory_enabled: true }; }
+    if (path === '/v1/model-settings') { return modelSettings(true); }
+    if (path === '/v1/characters') { return [character('my-card', 'companion', true)]; }
+    if (path.startsWith('/v1/conversations?')) { return [{ id: 'chat', character_id: 'my-card' }]; }
+    if (path.startsWith('/v1/memories?')) { return response.promise; }
+    return [];
+  };
+  await page.connect();
+  assert.equal(page.connected, true);
+  assert.equal(page.working, false);
+  assert.equal(page.memoryLoading, true);
+  page.input = '这一轮';
+  await page.sendMessage();
+  assert.equal(page.working, false);
+  assert.equal(page.busy, false);
+  assert.equal(page.memoryLoading, true);
+  page.disconnect();
+  response.resolve({ items: [{ id: 'stale' }] });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(page.connected, false);
+  assert.equal(page.memoryLoading, false);
+  assert.deepEqual(page.memories, []);
+});
+
+test('an open memory detail can synchronize independently of a completed chat turn', async () => {
+  const page = setup();
+  const pending = deferred();
+  page.detailId = 'remember';
+  page.input = '今天过得不错';
+  page.api.request = async path => {
+    if (path === '/v1/memories/remember') { return pending.promise; }
+    if (path.startsWith('/v1/memories?')) { return { items: [] }; }
+    return [];
+  };
+  await page.sendMessage();
+  assert.equal(page.busy, false);
+  assert.equal(page.working, false);
+  assert.equal(page.detailLoading, true);
+  page.closeMemoryDetail();
+  pending.resolve({ id: 'remember', content: '迟到的详情', revision: 1, versions: [], evidence: [] });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(page.detailId, '');
+  assert.equal(page.detailLoading, false);
+});
+
+test('filtering memories asks the server for the whole character scope and ignores a late page', async () => {
+  const page = setup();
+  page.characterId = 'my role';
+  const records = Array.from({ length: 201 }, (_, i) => ({ id: String(i), status: i === 200 ? 'candidate' : 'active' }));
+  const older = deferred();
+  const calls = [];
+  page.api.request = async path => {
+    const { searchParams: params } = new URL(path, 'https://robot.example');
+    calls.push([params.get('character_id'), params.get('status'), Number(params.get('offset'))]);
+    const offset = Number(params.get('offset'));
+    const limit = Number(params.get('limit'));
+    const matching = records.filter(row => params.get('status') === 'all' || params.get('status') === row.status);
+    if (offset === 100) { return older.promise; }
+    return { items: matching.slice(offset, offset + limit) };
+  };
+  await page.refreshMemories();
+  assert.equal(page.hasMoreMemories, true);
+  await page.refreshMemories(true);
+  assert.equal(page.memories.length, 100);
+  const loading = page.refreshMemories(true);
+  await page.changeMemoryFilter('candidate');
+  older.resolve({ items: records.slice(100, 150) });
+  await loading;
+  assert.deepEqual(calls, [['my role', 'all', 0], ['my role', 'all', 50], ['my role', 'all', 100], ['my role', 'candidate', 0]]);
+  assert.deepEqual(page.memories, [records[200]]);
+  assert.equal(page.hasMoreMemories, false);
+  assert.equal(page.memoryLoading, false);
+});
+
+test('a failed second memory page retries the same offset without losing or duplicating rows', async () => {
+  const page = setup();
+  const first = Array.from({ length: 50 }, (_, index) => ({ id: String(index) }));
+  const offsets = [];
+  page.api.request = async path => {
+    const offset = Number(new URL(path, 'https://robot.example').searchParams.get('offset'));
+    offsets.push(offset);
+    if (offsets.length === 2) { throw new Error('暂时离线'); }
+    return { items: offset ? [first[49], { id: 'new' }] : first };
+  };
+  await page.refreshMemories();
+  await page.refreshMemories(true);
+  assert.deepEqual(page.memories, first);
+  assert.equal(page.memoryError, '暂时离线');
+  await page.refreshMemories(page.hasMoreMemories);
+  assert.deepEqual(offsets, [0, 50, 50]);
+  assert.deepEqual(page.memories, [...first, { id: 'new' }]);
+  assert.equal(page.hasMoreMemories, false);
+  assert.equal(page.memoryError, '');
+});
+
+test('history appends conversations and prepends messages using the oldest server ID', async () => {
+  const page = setup();
+  const calls = [];
+  const conversations = Array.from({ length: 100 }, (_, i) => ({ id: 'chat-' + (101 - i), character_id: 'companion' }));
+  const messages = Array.from({ length: 200 }, (_, i) => ({ id: 'msg-' + (i + 2) }));
+  page.api.request = async path => {
+    calls.push(path);
+    if (path.startsWith('/v1/conversations?')) {
+      return path.includes('before_id=') ? [{ id: 'chat-1', character_id: 'companion' }] : conversations;
+    }
+    return path.includes('before_id=') ? [{ id: 'msg-1' }] : messages;
+  };
+  await page.showHistory();
+  assert.equal(page.hasMoreConversations, true);
+  await page.showHistory(true);
+  assert.deepEqual(page.conversations.map(row => row.id), [...conversations.map(row => row.id), 'chat-1']);
+  assert.equal(page.hasMoreConversations, false);
+  await page.refreshMessages();
+  assert.equal(page.hasOlderMessages, true);
+  await page.loadEarlierMessages();
+  assert.deepEqual(page.messages, [{ id: 'msg-1' }, ...messages]);
+  assert.equal(page.hasOlderMessages, false);
+  assert.equal(page.followReplies, false);
+  assert.ok(calls.includes('/v1/conversations?character_id=companion&before_id=chat-2'));
+  assert.ok(calls.includes('/v1/conversations/conversation/messages?before_id=msg-2'));
+});
+
+test('legacy cursor handling never duplicates a page or loops on an ignored cursor', async () => {
+  const page = setup();
+  page.api.request = async path => path.includes('/messages') ?
+    Array.from({ length: 200 }, (_, i) => ({ id: 'm' + i })) :
+    Array.from({ length: 100 }, (_, i) => ({ id: 'c' + i }));
+  await page.showHistory();
+  await page.showHistory(true);
+  assert.equal(page.hasMoreConversations, false);
+  assert.equal(page.conversations.length, 100);
+  await page.refreshMessages();
+  await page.loadEarlierMessages();
+  assert.equal(page.hasOlderMessages, false);
+  assert.equal(page.messages.length, 200);
+});
+
+test('late earlier messages are discarded after the active chat changes', async () => {
+  const page = setup();
+  page.messages = [{ id: 'cursor' }];
+  page.hasOlderMessages = true;
+  const old = deferred();
+  page.api.request = () => old.promise;
+  const loading = page.loadEarlierMessages();
+  page.applyConversation({ id: 'second', character_id: 'companion' });
+  page.messages = [{ id: 'other' }];
+  old.resolve([{ id: 'previous-secret' }]);
+  await loading;
+  assert.deepEqual(page.messages, [{ id: 'other' }]);
+  assert.equal(page.earlierLoading, false);
+});
+
+test('a successful role import is acknowledged before refreshing and never resubmitted on read failure', async () => {
+  const editor = manager();
+  editor.panel = 'import';
+  editor.cardJson = JSON.stringify({ spec: 'chara_card_v2', data: { name: '新卡' } });
+  let writes = 0;
+  let notice = '';
+  let offline = true;
+  editor.onNotice = text => { notice = text; };
+  editor.api.request = async (path, method) => {
+    if (method === 'POST') {
+      writes++;
+      return { character: character('new'), warnings: [] };
+    }
+    if (path === '/v1/characters') { return [character('new')]; }
+    if (path === '/v1/worldbooks' && offline) { throw new Error('网络中断'); }
+    if (path === '/v1/worldbooks') { return []; }
+    return { name: '聊天者', description: '', revision: 1 };
+  };
+  await editor.exchangeCard(true);
+  assert.equal(editor.cardJson, '');
+  assert.equal(editor.panel, '');
+  assert.equal(editor.editId, 'new');
+  assert.equal(editor.characters[0].id, 'new');
+  assert.match(notice, /已导入.*刷新失败/);
+  offline = false;
+  await editor.exchangeCard(true);
+  await editor.refreshFromHeader();
+  assert.equal(writes, 1);
+  assert.equal(editor.characters.length, 1);
 });
 
 test('creating a conversation for the first message does not consume the next draft', async () => {
@@ -1238,4 +1499,225 @@ test('explicit persona name edits send renamed or empty values and are not repea
   await editor.savePersona();
   assert.deepEqual(saved[2], { name: '', description: '换一个话题', revision: 3 });
   assert.equal(editor.personaName, '');
+});
+
+function mockTurnHistory(page, status, rows = []) {
+  const paths = [];
+  page.api.request = async path => {
+    paths.push(path);
+    if (path.startsWith('/v1/memories?')) { return { items: [] }; }
+    if (path.includes('/receipts/')) {
+      if (!status) { throw new ApiError(404, '旧版没有独立回执'); }
+      return { status };
+    }
+    if (path.includes('/messages')) { return rows; }
+    return { id: path.split('/').at(-1), character_id: 'companion' };
+  };
+  return paths;
+}
+
+test('background preserves the request until completion is confirmed without sending again', async () => {
+  for (const newer of ['', '在写另一件事']) {
+    const page = setup();
+    const stream = deferred();
+    const ids = [];
+    page.api.cancel = () => stream.reject(new Error('暂停'));
+    page.api.chat = (_id, _text, request) => { ids.push(request); return stream.promise; };
+    page.input = '这句已经成功';
+    const active = page.sendMessage();
+    page.input = newer;
+    page.appState.onApplicationBackground();
+    await active;
+    assert.equal(page.pendingClientId, ids[0]);
+    assert.equal(page.input, newer);
+    assert.equal(page.retryAvailable, true);
+    const paths = mockTurnHistory(page, '', [
+      { role: 'user', content: '这句已经成功', reply_completed: true },
+      { role: 'assistant', content: '收到了' },
+    ]);
+    page.appState.onApplicationForeground();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.ok(paths.includes('/v1/conversations/conversation/messages?check_client_id=' + ids[0]));
+    assert.equal(paths.some(path => path.includes('/receipts/')), false);
+    assert.equal(page.input, newer);
+    assert.equal(page.pendingText, '');
+    assert.equal(page.retryAvailable, false);
+    assert.equal(page.messages.length, 2);
+    assert.equal(ids.length, 1);
+  }
+});
+
+test('an uncertain message survives reopening and switching conversations on older servers', async () => {
+  const page = setup();
+  const sends = [];
+  page.api.chat = async (chat, text, id) => {
+    sends.push([chat, text, id]);
+    if (sends.length === 1) { throw new Error('离线'); }
+  };
+  page.api.request = async () => { throw new Error('离线'); };
+  page.input = '未确认原文';
+  await page.sendMessage();
+  page.input = '新草稿';
+  const paths = mockTurnHistory(page, '');
+  await page.openConversation('conversation');
+  assert.equal(page.pendingClientId, sends[0][2]);
+  assert.equal(page.pendingText, '未确认原文');
+  assert.equal(page.retryAvailable, true);
+  assert.equal(page.input, '新草稿');
+  await page.sendMessage();
+  assert.equal(sends.length, 1);
+  await page.openConversation('other');
+  assert.equal(page.input, '');
+  assert.equal(page.pendingText, '');
+  assert.equal(page.retryAvailable, false);
+  page.input = '另一会话';
+  await page.openConversation('conversation');
+  assert.equal(page.input, '新草稿');
+  assert.equal(page.pendingText, '未确认原文');
+  assert.equal(page.pendingClientId, sends[0][2]);
+  assert.equal(paths.filter(path => path.endsWith('/receipts/' + sends[0][2])).length, 2);
+  assert.equal(sends.length, 1);
+  await page.sendMessage(true);
+  assert.deepEqual(sends[1], sends[0]);
+  assert.equal(page.input, '新草稿');
+  await page.openConversation('other');
+  assert.equal(page.input, '另一会话');
+});
+
+test('an independent receipt confirms an older turn outside the message window', async () => {
+  const page = setup();
+  const paths = mockTurnHistory(page, 'completed', Array.from({ length: 200 }, (_, id) =>
+    ({ id: String(id), role: 'assistant', content: '后来的消息' })));
+  page.input = '上条消息';
+  page.api.chat = async () => { throw new Error('缺少结束事件'); };
+  await page.sendMessage();
+  assert.equal(page.retryAvailable, false);
+  assert.equal(page.pendingClientId, '');
+  assert.equal(page.input, '');
+  assert.equal(page.hasOlderMessages, true);
+  assert.equal(paths.filter(path => path.includes('/receipts/')).length, 1);
+});
+
+test('running turns can be checked without resending, a confirmed failure allows explicit resubmission', async () => {
+  for (const terminal of ['interrupted', 'failed', 'cancelled']) {
+    const page = setup();
+    const sent = [];
+    page.api.chat = async (_chat, text, id) => {
+      sent.push([text, id]);
+      if (sent.length === 1) { throw new Error('断线'); }
+    };
+    mockTurnHistory(page, 'running');
+    page.input = '原文';
+    await page.sendMessage();
+    assert.equal(page.retryStatus, 'running');
+    page.input = '下一条';
+    await page.sendMessage(true);
+    assert.equal(sent.length, 1);
+    mockTurnHistory(page, terminal);
+    await page.sendMessage(true);
+    assert.equal(sent.length, 1);
+    assert.equal(page.retryStatus, 'ended');
+    await page.sendMessage(true);
+    assert.equal(sent[1][0], sent[0][0]);
+    assert.notEqual(sent[1][1], sent[0][1]);
+    assert.equal(page.retryAvailable, false);
+    assert.equal(page.input, '下一条');
+  }
+});
+
+test('invalidated turns cannot be replayed over a newer draft', async () => {
+  const page = setup();
+  let count = 0;
+  mockTurnHistory(page, 'invalidated');
+  page.api.chat = async () => {
+    count++;
+    page.input = '继续编辑';
+    throw new Error('断线');
+  };
+  page.input = '旧内容';
+  await page.sendMessage();
+  await page.sendMessage(true);
+  assert.equal(count, 1);
+  assert.equal(page.pendingText, '');
+  assert.equal(page.input, '继续编辑');
+});
+
+test('account replacement or clearing all chats forgets parked drafts and retry IDs', async () => {
+  for (const action of ['reset', 'delete']) {
+    const page = setup();
+    mockTurnHistory(page, 'unknown');
+    page.input = '只属于原会话';
+    page.api.chat = async () => { throw new Error('离线'); };
+    await page.sendMessage();
+    page.input = '编辑中的私密信息';
+    await page.openConversation('other');
+    if (action === 'reset') {
+      page.disconnect();
+      page.connected = true;
+    } else {
+      page.getUIContext = () => ({ getPromptAction: () => ({ showDialog: async () => ({ index: 1 }) }) });
+      page.api.request = async (_path, method) => method === 'DELETE' ? { status: 'completed' } : [];
+      await page.deleteChat('all');
+    }
+    const paths = mockTurnHistory(page, 'unknown');
+    await page.openConversation('conversation');
+    assert.equal(page.pendingClientId, '');
+    assert.equal(page.pendingText, '');
+    assert.equal(page.retryAvailable, false);
+    assert.equal(page.input, '');
+    assert.equal(paths.some(path => path.includes('check_client_id=')), false);
+  }
+});
+
+test('a late independent receipt after an account reset cannot update the new view', async () => {
+  const page = setup();
+  const lookup = deferred();
+  const checking = deferred();
+  page.api.request = async path => {
+    if (path.includes('/receipts/')) {
+      checking.resolve();
+      return lookup.promise;
+    }
+    return [{ id: 'old' }];
+  };
+  page.pendingText = '旧会话';
+  page.pendingClientId = 'old-key';
+  page.pendingConversationId = page.conversationId;
+  page.retryAvailable = true;
+  const refresh = page.refreshMessages();
+  await checking.promise;
+  page.resetAccount();
+  page.connected = true;
+  page.conversationId = 'conversation';
+  page.messages = [{ id: 'new' }];
+  page.input = '新账号草稿';
+  lookup.resolve({ status: 'completed' });
+  await refresh;
+  assert.equal(page.messages[0].id, 'new');
+  assert.equal(page.input, '新账号草稿');
+});
+
+test('missing or unrecognized receipts leave a manually retryable original key and preserve edits', async () => {
+  for (const status of ['', 'unknown', 'future-status']) {
+    const page = setup();
+    const sent = [];
+    page.api.chat = async (_chat, text, key) => {
+      sent.push([text, key]);
+      if (sent.length === 1) { throw new Error('断线'); }
+    };
+    mockTurnHistory(page, 'running');
+    page.input = '原始内容';
+    await page.sendMessage();
+    assert.equal(page.retryStatus, 'running');
+    page.input = '在修改的下一条';
+    mockTurnHistory(page, status);
+    await page.recoverConversation();
+    assert.equal(page.retryStatus, 'unknown');
+    assert.equal(page.retryAvailable, true);
+    assert.equal(page.pendingClientId, sent[0][1]);
+    assert.equal(sent.length, 1);
+    await page.sendMessage(true);
+    assert.deepEqual(sent[1], sent[0]);
+    assert.equal(page.input, '在修改的下一条');
+  }
 });

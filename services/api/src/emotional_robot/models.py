@@ -49,6 +49,9 @@ class UserModelKeyVersion(Base):
 
 class Conversation(Base):
     __tablename__ = "conversations"
+    __table_args__ = (
+        Index("ix_conversations_history", "user_id", "character_id", "created_at", "id"),
+    )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=identifier)
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
     character_id: Mapped[str] = mapped_column(String(80), default="companion")
@@ -63,7 +66,10 @@ class Conversation(Base):
 
 class Message(Base):
     __tablename__ = "messages"
-    __table_args__ = (UniqueConstraint("conversation_id", "client_id"),)
+    __table_args__ = (
+        UniqueConstraint("conversation_id", "client_id"),
+        Index("ix_messages_history", "conversation_id", "created_at", "id"),
+    )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=identifier)
     conversation_id: Mapped[str] = mapped_column(ForeignKey("conversations.id"), index=True)
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
@@ -117,7 +123,11 @@ class MemoryEvidence(Base):
 
 class Task(Base):
     __tablename__ = "memory_tasks"
-    __table_args__ = (UniqueConstraint("user_id", "kind", "dedupe_key"),)
+    __table_args__ = (
+        UniqueConstraint("user_id", "kind", "dedupe_key"),
+        Index("ix_task_available", "status", "available_at"),
+        Index("ix_task_lease", "status", "lease_until"),
+    )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=identifier)
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
     kind: Mapped[str] = mapped_column(String(20))
@@ -133,7 +143,10 @@ class Task(Base):
 
 class ChatRun(Base):
     __tablename__ = "chat_runs"
-    __table_args__ = (UniqueConstraint("conversation_id", "client_id"),)
+    __table_args__ = (
+        UniqueConstraint("conversation_id", "client_id"),
+        Index("ix_runs_admission", "conversation_id", "status", "created_at"),
+    )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=identifier)
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
     conversation_id: Mapped[str] = mapped_column(ForeignKey("conversations.id"), index=True)
@@ -258,6 +271,7 @@ class Persona(Base):
 
 class ConversationSummary(Base):
     __tablename__ = "conversation_summaries"
+    __table_args__ = (Index("ix_summary_active", "conversation_id", "status", "created_at", "id"),)
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=identifier)
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
     character_id: Mapped[str] = mapped_column(String(80))
@@ -268,6 +282,41 @@ class ConversationSummary(Base):
     status: Mapped[str] = mapped_column(String(20), default="active")
     revision: Mapped[int] = mapped_column(Integer, default=1)
     created_at: Mapped[float] = mapped_column(Float, default=time.time)
+
+
+class StorySettings(Base):
+    __tablename__ = "story_settings"
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    character_id: Mapped[str] = mapped_column(
+        ForeignKey("characters.id", ondelete="CASCADE"), primary_key=True
+    )
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    revision: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class StoryNote(Base):
+    __tablename__ = "story_notes"
+    __table_args__ = (Index("ix_story_notes_scope", "user_id", "character_id", "updated_at"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=identifier)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    character_id: Mapped[str] = mapped_column(ForeignKey("characters.id", ondelete="CASCADE"))
+    conversation_id: Mapped[str] = mapped_column(ForeignKey("conversations.id"))
+    source_message_id: Mapped[str] = mapped_column(ForeignKey("messages.id"), unique=True)
+    content: Mapped[str] = mapped_column(Text)
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    updated_at: Mapped[float] = mapped_column(Float, default=time.time)
+    expires_at: Mapped[float | None] = mapped_column(Float, nullable=True)
+    expired: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class StoryTurn(Base):
+    __tablename__ = "story_turns"
+    __table_args__ = (Index("ix_story_turns_scope", "user_id", "character_id"),)
+    run_id: Mapped[str] = mapped_column(ForeignKey("chat_runs.id"), primary_key=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    character_id: Mapped[str] = mapped_column(ForeignKey("characters.id", ondelete="CASCADE"))
+    source_message_id: Mapped[str] = mapped_column(ForeignKey("messages.id"), unique=True)
+    reply_id: Mapped[str] = mapped_column(ForeignKey("messages.id"), unique=True)
 
 
 class CharacterState(Base):

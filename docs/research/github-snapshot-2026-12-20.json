@@ -1,0 +1,189 @@
+{
+  "checked_at": "2026-12-20T10:26:40Z",
+  "first_batch_checked_at": "2026-12-20T10:20:53Z",
+  "method": "Unauthenticated GitHub REST GET /repos/{owner}/{repo} and /repos/{owner}/{repo}/commits?per_page=1. Use the canonical full_name after redirects. Commit dates are UTC committer timestamps from the default branch. Values are snapshots, not a popularity ranking or an endorsement. The first 11 repositories were sampled in the first batch. The last two were sampled in the second batch.",
+  "repositories": [
+    {
+      "repository": "SillyTavern/SillyTavern",
+      "url": "https://github.com/SillyTavern/SillyTavern",
+      "metadata_api": "https://api.github.com/repos/SillyTavern/SillyTavern",
+      "commits_api": "https://api.github.com/repos/SillyTavern/SillyTavern/commits?per_page=1",
+      "stargazers_count": 36947,
+      "github_archived": false,
+      "default_branch": "release",
+      "default_branch_commit": {
+        "sha": "72aa6b3e6c7c9c503829b7975a3e62d5c1507d70",
+        "committer_date": "2026-12-18T22:30:16Z",
+        "url": "https://github.com/SillyTavern/SillyTavern/commit/72aa6b3e6c7c9c503829b7975a3e62d5c1507d70"
+      }
+    },
+    {
+      "repository": "moeru-ai/airi",
+      "url": "https://github.com/moeru-ai/airi",
+      "metadata_api": "https://api.github.com/repos/moeru-ai/airi",
+      "commits_api": "https://api.github.com/repos/moeru-ai/airi/commits?per_page=1",
+      "stargazers_count": 52484,
+      "github_archived": false,
+      "default_branch": "main",
+      "default_branch_commit": {
+        "sha": "e8da2a1e638e19b4bbf267f622f02fbe8eb3aebc",
+        "committer_date": "2026-12-19T20:08:31Z",
+        "url": "https://github.com/moeru-ai/airi/commit/e8da2a1e638e19b4bbf267f622f02fbe8eb3aebc"
+      }
+    },
+    {
+      "repository": "Open-LLM-VTuber/Open-LLM-VTuber",
+      "url": "https://github.com/Open-LLM-VTuber/Open-LLM-VTuber",
+      "metadata_api": "https://api.github.com/repos/Open-LLM-VTuber/Open-LLM-VTuber",
+      "commits_api": "https://api.github.com/repos/Open-LLM-VTuber/Open-LLM-VTuber/commits?per_page=1",
+      "stargazers_count": 15354,
+      "github_archived": false,
+      "default_branch": "main",
+      "default_branch_commit": {
+        "sha": "992309c0aa19845960228f880013d4685fde93b5",
+        "committer_date": "2026-05-15T07:18:03Z",
+        "url": "https://github.com/Open-LLM-VTuber/Open-LLM-VTuber/commit/992309c0aa19845960228f880013d4685fde93b5"
+      }
+    },
+    {
+      "repository": "mem0ai/mem0",
+      "url": "https://github.com/mem0ai/mem0",
+      "metadata_api": "https://api.github.com/repos/mem0ai/mem0",
+      "commits_api": "https://api.github.com/repos/mem0ai/mem0/commits?per_page=1",
+      "stargazers_count": 70742,
+      "github_archived": false,
+      "default_branch": "main",
+      "default_branch_commit": {
+        "sha": "01e71093f862b7a76d83384433f7be3a955da06e",
+        "committer_date": "2026-12-16T11:29:40Z",
+        "url": "https://github.com/mem0ai/mem0/commit/01e71093f862b7a76d83384433f7be3a955da06e"
+      }
+    },
+    {
+      "repository": "getzep/graphiti",
+      "url": "https://github.com/getzep/graphiti",
+      "metadata_api": "https://api.github.com/repos/getzep/graphiti",
+      "commits_api": "https://api.github.com/repos/getzep/graphiti/commits?per_page=1",
+      "stargazers_count": 33691,
+      "github_archived": false,
+      "default_branch": "main",
+      "default_branch_commit": {
+        "sha": "4c32cfe993c1d9ef8f07ffa283b00cb65cec7985",
+        "committer_date": "2026-12-19T19:32:16Z",
+        "url": "https://github.com/getzep/graphiti/commit/4c32cfe993c1d9ef8f07ffa283b00cb65cec7985"
+      }
+    },
+    {
+      "repository": "hindsightai/hindsight",
+      "url": "https://github.com/hindsightai/hindsight",
+      "metadata_api": "https://api.github.com/repos/hindsightai/hindsight",
+      "commits_api": "https://api.github.com/repos/hindsightai/hindsight/commits?per_page=1",
+      "stargazers_count": 75200,
+      "github_archived": false,
+      "default_branch": "main",
+      "default_branch_commit": {
+        "sha": "8fab6bae82c5f10056434c5b014df2dbd7fc7b5c",
+        "committer_date": "2026-12-19T00:54:58Z",
+        "url": "https://github.com/hindsightai/hindsight/commit/8fab6bae82c5f10056434c5b014df2dbd7fc7b5c"
+      }
+    },
+    {
+      "repository": "pgvector/pgvector",
+      "url": "https://github.com/pgvector/pgvector",
+      "metadata_api": "https://api.github.com/repos/pgvector/pgvector",
+      "commits_api": "https://api.github.com/repos/pgvector/pgvector/commits?per_page=1",
+      "stargazers_count": 24068,
+      "github_archived": false,
+      "default_branch": "master",
+      "default_branch_commit": {
+        "sha": "b41c7f8fb9498f80f468526dbc0d5f102d62fba7",
+        "committer_date": "2026-12-20T01:03:05Z",
+        "url": "https://github.com/pgvector/pgvector/commit/b41c7f8fb9498f80f468526dbc0d5f102d62fba7"
+      }
+    },
+    {
+      "repository": "xiaowu0162/LongMemEval",
+      "url": "https://github.com/xiaowu0162/LongMemEval",
+      "metadata_api": "https://api.github.com/repos/xiaowu0162/LongMemEval",
+      "commits_api": "https://api.github.com/repos/xiaowu0162/LongMemEval/commits?per_page=1",
+      "stargazers_count": 1285,
+      "github_archived": false,
+      "default_branch": "main",
+      "default_branch_commit": {
+        "sha": "9e0b455f4ef0e2ab8f2e582289761153549043fc",
+        "committer_date": "2026-05-11T22:49:24Z",
+        "url": "https://github.com/xiaowu0162/LongMemEval/commit/9e0b455f4ef0e2ab8f2e582289761153549043fc"
+      }
+    },
+    {
+      "repository": "open-webui/open-webui",
+      "url": "https://github.com/open-webui/open-webui",
+      "metadata_api": "https://api.github.com/repos/open-webui/open-webui",
+      "commits_api": "https://api.github.com/repos/open-webui/open-webui/commits?per_page=1",
+      "stargazers_count": 161561,
+      "github_archived": false,
+      "default_branch": "main",
+      "default_branch_commit": {
+        "sha": "8f8ff29b4c6e869049ccc915b2d73ab5ff3f03d4",
+        "committer_date": "2026-12-19T01:35:28Z",
+        "url": "https://github.com/open-webui/open-webui/commit/8f8ff29b4c6e869049ccc915b2d73ab5ff3f03d4"
+      }
+    },
+    {
+      "repository": "pipecat-ai/pipecat",
+      "url": "https://github.com/pipecat-ai/pipecat",
+      "metadata_api": "https://api.github.com/repos/pipecat-ai/pipecat",
+      "commits_api": "https://api.github.com/repos/pipecat-ai/pipecat/commits?per_page=1",
+      "stargazers_count": 17947,
+      "github_archived": false,
+      "default_branch": "main",
+      "default_branch_commit": {
+        "sha": "a5dc0dd4782b5df7a6750de03d47fa6d44b2a832",
+        "committer_date": "2026-12-19T01:47:57Z",
+        "url": "https://github.com/pipecat-ai/pipecat/commit/a5dc0dd4782b5df7a6750de03d47fa6d44b2a832"
+      }
+    },
+    {
+      "repository": "volcengine/OpenViking",
+      "url": "https://github.com/volcengine/OpenViking",
+      "metadata_api": "https://api.github.com/repos/volcengine/OpenViking",
+      "commits_api": "https://api.github.com/repos/volcengine/OpenViking/commits?per_page=1",
+      "stargazers_count": 43879,
+      "github_archived": false,
+      "default_branch": "main",
+      "default_branch_commit": {
+        "sha": "4a94e6f37ec219e4128255c1f3304c2474f19047",
+        "committer_date": "2026-12-19T13:12:55Z",
+        "url": "https://github.com/volcengine/OpenViking/commit/4a94e6f37ec219e4128255c1f3304c2474f19047"
+      }
+    },
+    {
+      "repository": "rikkahub/rikkahub",
+      "url": "https://github.com/rikkahub/rikkahub",
+      "metadata_api": "https://api.github.com/repos/rikkahub/rikkahub",
+      "commits_api": "https://api.github.com/repos/rikkahub/rikkahub/commits?per_page=1",
+      "stargazers_count": 9665,
+      "github_archived": false,
+      "default_branch": "master",
+      "default_branch_commit": {
+        "sha": "7a8a551646fec43abac70185461a90ae42afd40a",
+        "committer_date": "2026-12-20T08:41:50Z",
+        "url": "https://github.com/rikkahub/rikkahub/commit/7a8a551646fec43abac70185461a90ae42afd40a"
+      }
+    },
+    {
+      "repository": "AstrBotDevs/AstrBot",
+      "url": "https://github.com/AstrBotDevs/AstrBot",
+      "metadata_api": "https://api.github.com/repos/AstrBotDevs/AstrBot",
+      "commits_api": "https://api.github.com/repos/AstrBotDevs/AstrBot/commits?per_page=1",
+      "stargazers_count": 48616,
+      "github_archived": false,
+      "default_branch": "master",
+      "default_branch_commit": {
+        "sha": "938f9c0352245c0a090020d7e175b40dadcf15c5",
+        "committer_date": "2026-12-20T05:32:20Z",
+        "url": "https://github.com/AstrBotDevs/AstrBot/commit/938f9c0352245c0a090020d7e175b40dadcf15c5"
+      }
+    }
+  ]
+}

@@ -1,7 +1,7 @@
 from pathlib import Path
 from typing import Literal
 
-from pydantic import SecretStr
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -14,6 +14,7 @@ class Settings(BaseSettings):
     provider: Literal["demo", "compatible"] = "demo"
     model_base_url: str = "https://api.deepseek.com"
     model_name: str = "deepseek-flash"
+    model_context_tokens: int = Field(default=8192, gt=1756)
     model_api_key: SecretStr = SecretStr("")
     model_key_file: Path = Path("data/private/model-keys.key")
     auto_worker: bool = True

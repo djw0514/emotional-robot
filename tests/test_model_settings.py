@@ -440,8 +440,8 @@ def test_migration_from_0002_preserves_users_and_memories(tmp_path):
             memory = add_memory(session, user.id, content="需要保留的旧记忆")
             uid, mid = user.id, memory.id
         assert "user_model_credentials" not in inspect(engine).get_table_names()
-        assert migrate(engine) == "0006_character_preset_receipts"
-        assert migrate(engine) == "0006_character_preset_receipts"
+        assert migrate(engine) == "0008_story"
+        assert migrate(engine) == "0008_story"
         inspector = inspect(engine)
         assert inspector.get_pk_constraint("user_model_credentials")["constrained_columns"] == [
             "user_id"
@@ -566,7 +566,7 @@ def test_migration_from_0003_preserves_encrypted_credentials(tmp_path):
                 .decode()
             )
             session.add(UserModelCredential(user_id=uid, encrypted_key=encrypted))
-        assert migrate(engine) == "0006_character_preset_receipts"
+        assert migrate(engine) == "0008_story"
         store = ModelKeyStore(factory, key_file)
         assert store.version(uid) == 0
         assert store.get(uid).get_secret_value() == KEY_A
