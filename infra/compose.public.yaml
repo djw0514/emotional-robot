@@ -15,7 +15,7 @@ services:
     init: true
     read_only: true
     cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
+    security_opt: ["no-new-privileges:true"]
     mem_limit: 384m
     cpus: 0.75
     pids_limit: 128
@@ -29,8 +29,10 @@ services:
       ROBOT_MODEL_API_KEY: ""
       ROBOT_MODEL_BASE_URL: https://api.deepseek.com
       ROBOT_MODEL_NAME: deepseek-flash
+      ROBOT_WEB_SEARCH_ENABLED: ${ROBOT_WEB_SEARCH_ENABLED:-true}
       ROBOT_MODEL_CONTEXT_TOKENS: ${ROBOT_MODEL_CONTEXT_TOKENS:-8192}
-      ROBOT_MODEL_KEY_FILE: /var/lib/robot/model-keys.key
+      ROBOT_MODEL_KEY_FILE: /run/robot-secrets/model-keys.key
+      ROBOT_BACKUP_KEY_FILE: /run/robot-secrets/backup.key
       ROBOT_DELETION_LEDGER_PATH: /var/lib/robot/deletion-ledger.sqlite
       ROBOT_EMBEDDING_PROVIDER: none
       ROBOT_AUTO_WORKER: "true"
@@ -39,11 +41,17 @@ services:
       - -c
       - >-
         umask 077;
+        if [ -e /var/lib/robot/model-keys.key ] && [ ! -s /run/robot-secrets/model-keys.key ]; then
+          echo "Copy the original model-keys.key to the private secrets mount before upgrading." >&2; exit 1;
+        fi;
         exec python -m uvicorn emotional_robot.app:create_app --factory
         --host 0.0.0.0 --port 8000 --workers 1 --no-access-log
         --proxy-headers --forwarded-allow-ips 172.30.246.2
     volumes:
-      - ./private:/var/lib/robot
+      # Point ROBOT_PRIVATE_DIR at a mounted encrypted data volume in production.
+      - ${ROBOT_PRIVATE_DIR:-./private}:/var/lib/robot
+      # Prepare this directory with the API's UID/GID and mode 0700 before starting.
+      - ${ROBOT_SECRETS_DIR:-./secrets}:/run/robot-secrets
     networks:
       edge:
         ipv4_address: 172.30.246.3

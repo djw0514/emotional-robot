@@ -4,9 +4,11 @@ import { ApiClient } from './ApiClient';
 export interface DraftTurn {
   characterId: string;
   draft: string;
+  chatOnly: boolean;
   clientId: string;
   text: string;
   status: string;
+  pendingMode: string;
 }
 
 interface TurnReceipt {
@@ -53,6 +55,7 @@ export class ConversationTurns {
         turn.clientId = '';
         turn.text = '';
         turn.status = '';
+        turn.pendingMode = 'off';
       }
     });
   }

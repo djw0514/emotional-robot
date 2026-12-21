@@ -4,6 +4,13 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { ApiErrorResult, StreamPayload } from '../models/Types';
 import { SseEvent, SseParser } from './SseParser';
 
+// Validate both before login and at dispatch. Only a device-local USB tunnel
+// can carry an unencrypted request. Reject URLs with userinfo, query or fragment.
+export function trustedServiceAddress(address: string): boolean {
+  return /^https:\/\/[^\/\s?#@\\]+(\/[^\s?#\\]*)?$/.test(address) ||
+    /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(address);
+}
+
 export class ApiError extends Error {
   statusCode: number;
   errorCode: string;
@@ -36,6 +43,12 @@ export class ApiClient {
     if (detail === 'model_settings_unavailable') { return new ApiError(code, '服务暂未开放个人 API Key 配置，请联系服务管理员', detail); }
     if (detail === 'model_key_storage_unavailable') { return new ApiError(code, '服务暂时无法保存密钥，请联系服务管理员；原有配置未更改', detail); }
     if (detail === 'model_key_changed') { return new ApiError(code, '密钥配置已在其他操作中更改，请重新连接确认后再试', detail); }
+    if (detail === 'web_disabled') { return new ApiError(code, '当前服务未开启联网功能，请改用普通消息', detail); }
+    if (detail === 'web_empty') { return new ApiError(code, '没有找到相关资料，请换个关键词', detail); }
+    if (detail === 'web_unavailable') { return new ApiError(code, '联网服务暂不可用，请稍后再试', detail); }
+    if (code === 422 && detail.startsWith('请检查搜索内容')) {
+      return new ApiError(code, '请去掉密钥、私有链接等敏感信息，单次搜索限 512 字');
+    }
     if (code === 401 || code === 403) { return new ApiError(code, '连接口令无效，请核对后重新连接'); }
     if (code === 409) { return new ApiError(code, '内容已变化或消息已提交，请刷新后重试'); }
     if (code === 413 || (code === 422 && detail === '上下文超出预算，请缩短本条消息或角色设定')) {
@@ -54,6 +67,7 @@ export class ApiClient {
 
   async request<T>(path: string, method: http.RequestMethod = http.RequestMethod.GET,
     body: string = ''): Promise<T> {
+    if (!trustedServiceAddress(this.baseUrl)) { throw new Error('请使用 HTTPS 或 USB 本地连接'); }
     const request: http.HttpRequest = http.createHttp();
     try {
       const response: http.HttpResponse = await request.request(this.baseUrl + path, {
@@ -86,7 +100,22 @@ export class ApiClient {
   }
 
   async chat(conversationId: string, content: string, clientId: string,
-    onEvent: (event: string, payload: StreamPayload) => void): Promise<void> {
+    onEvent: (event: string, payload: StreamPayload) => void, mode: string = 'off',
+    webEnabled: boolean = false): Promise<void> {
+    if (!trustedServiceAddress(this.baseUrl)) { throw new Error('请使用 HTTPS 或 USB 本地连接'); }
+    // Keep ordinary messages compatible with older, strict request schemas.
+    let body: string = '';
+    if (mode === 'off') {
+      // New servers infer intent only for clients that omit this field.
+      body = webEnabled ? JSON.stringify({ content: content, client_id: clientId, remember: true, web_mode: 'off' }) :
+        JSON.stringify({ content: content, client_id: clientId, remember: true });
+    } else if (mode === 'private') {
+      body = JSON.stringify({ content: content, client_id: clientId, remember: false, private_turn: true });
+    } else if (mode === 'auto' || mode === 'search') {
+      body = JSON.stringify({ content: content, client_id: clientId, remember: false, web_mode: mode });
+    } else {
+      throw new Error('发送模式已变化，请重新选择');
+    }
     this.cancel();
     const request: http.HttpRequest = http.createHttp();
     this.active = request;
@@ -173,7 +202,7 @@ export class ApiClient {
           method: http.RequestMethod.POST,
           header: { 'Authorization': 'Bearer ' + this.token, 'Content-Type': 'application/json',
             'Accept': 'text/event-stream' },
-          extraData: JSON.stringify({ content: content, client_id: clientId, remember: true }),
+          extraData: body,
           usingCache: false,
           connectTimeout: 10000,
           readTimeout: 120000

@@ -17,6 +17,7 @@ from .models import (
     Message,
     Task,
     User,
+    WebReference,
 )
 
 
@@ -107,9 +108,12 @@ def apply_message_event(session, event, *, fresh=True):
                 Conversation.id.in_(conv_ids),
                 Conversation.deleted.is_(False),
             )
-            .values(deleted=True, scene="", scene_revision=Conversation.scene_revision + 1)
+            .values(
+                deleted=True, title="", scene="", scene_revision=Conversation.scene_revision + 1
+            )
         )
     if fresh:
+        session.execute(delete(WebReference).where(WebReference.user_id == uid))
         # Existing replies may echo the source in a different conversation.
         session.execute(
             update(ChatRun)

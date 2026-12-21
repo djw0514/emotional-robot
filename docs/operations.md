@@ -4,9 +4,25 @@
 
 ## 数据库迁移
 
+### v9 联网来源与隐私保护
+
+本版目标为 `0009_web_references`。v6 依次升级到 v7、v8、v9。新增的 `web_references` 表按用户、生成请求和助手消息关联经过筛选的网页标题和链接，清除对应回复时一起清除。旧聊天不会补查网页。
+
+1. 停止旧 API 和后台任务写入。对**实际使用的数据库**创建一致性备份，另外保存最新删除账本、原有 `model-keys.key` 和已经生成的 `backup.key`。先用隔离副本演练迁移和恢复，确认登录、角色选择、旧聊天、个人 Key 及删除记录均正确。
+2. 新版 Compose 把密钥单独挂载到 `/run/robot-secrets`。提前创建 `ROBOT_SECRETS_DIR` 对应的宿主机目录。公网 SQLite 默认用 `infra/secrets`，属主与 `.env.public` 的 UID/GID 一致，默认 1000。PostgreSQL 部署默认用 `infra/secrets-postgres`，属主为 10001:10001。目录权限设为 0700，密钥文件为 0600。**将原主密钥原样复制到新位置，核对内容一致，严禁用新密钥替换。** 旧文件存在而新文件缺失或为空时容器会拒绝启动。验证迁移和独立备份可用后，安全清理数据卷里的旧副本。
+3. SQLite 的 `ROBOT_PRIVATE_DIR` 默认为 `infra/private`。生产环境可指定已经挂载的加密卷目录，启动前确认挂载和数据文件存在。PostgreSQL 部署的 `robot_private` 卷仍保留删除账本。**在线数据库和账本没有整库加密**，聊天内容、临时文件和数据库日志需要存储层保护。
+4. [执行迁移](#执行迁移)或启动新版服务自动迁移。核对版本，使用旧手机测试普通聊天，再用测试账号按[联网说明](web-chat.md)验证搜索和来源。用新版签名应用验证预览、取消、无痕和退后台清理。如需暂缓启用联网，设 `ROBOT_WEB_SEARCH_ENABLED=false` 并重启服务。
+5. 避免新旧进程混跑。v9 降级会丢失来源表，旧代码也可能无法识别账本里的 `story` 或 `credential` 事件。遇到问题先停写，保留当前数据和最新账本，用能识别所有事件的版本修复，勿直接覆盖或回退。
+
+管理非演示账号时，`robot rotate-token --user-id <ID>` 签发新连接口令，`robot revoke-token --user-id <ID>` 停用现有口令。两者都会让所有设备的旧口令失效并中断旧回复。轮换时仅在终端输出一次新口令，请通过安全渠道交付，避免录屏或保留输出。
+
+轮换或撤销口令、替换或移除个人模型 Key 都会在独立删除账本中记录失效事件，不保存凭据内容。恢复早于该事件的快照会禁用旧凭据，需重新签发口令或重新配置个人 Key。模型供应商处仍有效的 Key 需在供应商控制台单独撤销。
+
+提交代码前运行 `python -B scripts/check_staged_privacy.py` 检查 Git 暂存区新增内容。CI 用 `--tracked` 检查索引中的全部文件。输出只报告路径、行号和风险类别。规则检查不能覆盖所有个人信息，仍需人工检查差异和新增文件。
+
 ### v8 剧情与关系
 
-本版目标为 `0008_story`。v6 数据库升级时会依次执行 v7、v8。新增 `story_settings`、`story_notes`、`story_turns` 和会话分页索引 `ix_conversations_history`。默认关闭剧情延续，不从旧聊天自动创建约定或补算进度。旧扮演请求中明确失败、取消、中断或尚未完成的用户原文仍能查看，但不再作为后续上下文。旧版 `invalidated` 也可能表示已完成后被其他删除操作失效，迁移保留其原标记。
+`0008_story` 是上一版迁移。新增 `story_settings`、`story_notes`、`story_turns` 和会话分页索引 `ix_conversations_history`。默认关闭剧情延续，不从旧聊天自动创建约定或补算进度。旧扮演请求中明确失败、取消、中断或尚未完成的用户原文仍能查看，但不再作为后续上下文。旧版 `invalidated` 也可能表示已完成后被其他删除操作失效，迁移保留其原标记。
 
 1. 停止旧服务和任务消费者写入。对实际使用的数据库创建一致性快照并保存清单，独立保管最新删除账本和个人密钥加密主密钥。先在隔离副本升级，确认恢复过程会重放删除事件。
 2. 使用本版代码[执行迁移](#执行迁移)，或让新版服务启动时自动迁移。核对版本、三张新表、历史记录、账号默认角色和手动修改过的角色卡。检查旧客户端仍能收发消息，再验证新版客户端的回执、翻页、删除预览和剧情开关。新版客户端通过 `/v1/me` 的 `chat_tools_version` 识别新功能。
@@ -24,7 +40,7 @@
 `0007_chat_task_indexes` 在 v6 上新增五个普通索引，覆盖消息时间顺序、会话活动摘要、生成中请求、待领取任务和过期租约。此次迁移不改业务列或记录。应用启动会自动升级。以下是部署步骤，尚未对线上库执行。
 
 1. 停止旧 API 和后台消费者写入，备份实际使用的数据库、独立删除账本和个人密钥加密主密钥。先在隔离副本验证升级，预留创建索引所需的磁盘空间和维护时间。
-2. 仅在单独验证 v7 的隔离库上确认版本为 `0007_chat_task_indexes`。本版发布按上方 v8 步骤操作。核对原有账号、会话、角色选择、聊天及待处理任务。启动服务，验证旧客户端收发、停止、重放、删除和记忆开关。
+2. 仅在单独验证 v7 的隔离库上确认版本为 `0007_chat_task_indexes`。本版发布按上方 v9 步骤操作。核对原有账号、会话、角色选择、聊天及待处理任务。启动服务，验证旧客户端收发、停止、重放、删除和记忆开关。
 3. 如需退回 v6，先停写并保留当前数据。使用包含 v7 的迁移代码，在同一数据库事务中调用 `alembic.command.downgrade(config_for(connection), "0006_character_preset_receipts")` 删除这五个索引，核验版本后再启动 v6 代码。保留最新删除账本，避免用旧备份覆盖新写入。
 
 ### 新版运行约定
@@ -97,9 +113,9 @@
 
 真实模型服务使用 `ROBOT_PROVIDER=compatible`、`ROBOT_DEMO_MODE=false`。通过 `robot create-user` 为每人签发连接口令，用户在手机设置页配置自己的 Key。`GET /v1/model-settings` 只返回配置状态，`PUT` 先验证新 Key 再保存，失败保留原有配置，`DELETE` 只移除当前账号的 Key。验证期间若另一设备更改或移除 Key，较早的保存会返回 409，需要重新确认。已有会话和记忆不随 Key 删除。移除后的新请求和尚未开始的抽取任务不再使用该 Key；已开始处理并取得 Key 的请求或任务可能继续调用上游并完成。
 
-数据库使用 Fernet 认证加密，并在密文中绑定用户 ID。主加密文件由首次保存生成，默认 `data/private/model-keys.key`，可用 `ROBOT_MODEL_KEY_FILE` 指定。限制该文件为服务账号可读，在 Windows 上同时配置目录 ACL；不要提交仓库或放入数据库快照。该方案保护单独泄漏的数据库，不防护拥有服务账号及主密钥文件的主机管理员。
+服务端用 Fernet 对个人模型 Key 进行认证加密，在密文中绑定用户 ID。首次保存时生成主密钥。未配置 `ROBOT_MODEL_KEY_FILE` 时沿用 `data/private/model-keys.key`，新版示例配置使用独立目录 `data/secrets`。更改路径前必须迁移原文件。限制该文件为服务账号可读，不要提交仓库或放入数据库快照。拥有服务账号和主密钥的主机管理员仍然能读取用户凭据。
 
-Windows 开发机可运行 `powershell -ExecutionPolicy Bypass -File scripts/protect-private.ps1` 检查，添加 `-Apply` 收紧本工作区 `data/private` 和 `.env`。该脚本移除 `Users`、`Authenticated Users` 的宽泛授权，保留系统、管理员及受管工具身份，并给当前服务用户完整访问；不修改工作区外的路径。本机已执行，主加密文件、账号文件、数据库及 `.env` 均不再含这两个普通用户组的访问授权。生产服务使用不同 Windows 账号时，应以实际服务账号设置权限后再启动。
+Windows 开发机可运行 `powershell -ExecutionPolicy Bypass -File scripts/protect-private.ps1` 检查，添加 `-Apply` 收紧本工作区 `data/private`、`data/secrets` 和 `.env`。该脚本移除 `Users`、`Authenticated Users` 的宽泛授权，保留系统、管理员及受管工具身份，并给当前服务用户完整访问。生产服务使用不同 Windows 账号时，应以实际服务账号设置权限后再启动。
 
 主密钥需要独立、安全备份；缺失时不会生成新密钥覆盖已有凭据。数据库恢复后必须使用匹配主密钥才能读取个人 Key。数据库快照可能包含此前配置的 Key 密文；若要彻底撤销某个 Key，应在模型供应商控制台撤销，应用内移除不等同于供应商撤销，也不覆盖旧快照。
 
@@ -138,15 +154,17 @@ SQLite 在授权范围内计算精确余弦相似度，PostgreSQL 用 pgvector �
 已有 SQLite 数据库可以在运行中创建一致性快照：
 
 ```powershell
-.\.venv\Scripts\python.exe -m emotional_robot.cli backup --output data/private/backups/before-upgrade.db
+.\.venv\Scripts\python.exe -m emotional_robot.cli backup --output data/private/backups/before-upgrade.erbackup
 ```
 
-命令同时生成 `.manifest.json` 清单，记录独立删除日志的身份。备份包含私人数据，应保存在 `data/private` 下，目标文件必须尚不存在。
+新快照使用 v2 格式，以 AES-256-GCM 流式加密，另写 `.manifest.json` 清单。目标文件必须尚不存在。首次备份会生成独立的 32 字节密钥。示例将 `ROBOT_BACKUP_KEY_FILE` 设为 `data/secrets/backup.key`，公网 SQLite 容器使用 `/run/robot-secrets/backup.key`。未配置时使用删除账本所在目录下的 `.keys/backup.key`。账本绑定密钥指纹，丢失后不会自动重建。将原密钥与快照分开保管，保留清单及最新账本。
+
+创建快照时会在源库所在目录暂存明文，恢复时会在输出目录暂存明文。两个目录都应位于受保护的卷上，并留足磁盘空间。恢复输出文件系统需要支持硬链接。旧版 v1 明文快照仍可恢复，不会自动转为密文。
 
 恢复到新文件：
 
 ```powershell
-.\.venv\Scripts\python.exe -m emotional_robot.cli restore --backup data/private/backups/before-upgrade.db --output data/private/restored.db
+.\.venv\Scripts\python.exe -m emotional_robot.cli restore --backup data/private/backups/before-upgrade.erbackup --output data/private/restored.db
 ```
 
 恢复会检查快照与清单、升级数据结构，并重放原始删除日志，清除备份之后被要求删除的正文、来源、版本、向量和缓存回复。日志现也支持没有关联记忆的消息和会话删除，相关历史摘录及旧生成记录一并失效，已删开场白不会重新初始化。完成后才将 `.env` 中的数据库地址切换为 `sqlite:///./data/private/restored.db` 并重启。

@@ -85,6 +85,59 @@ test('story continuity starts off and cannot reuse already saved sources', async
   assert.equal(page.canCreate(), false);
 });
 
+test('story switch immediately shows pending intent and duplicate taps cannot dispatch another change', async () => {
+  const { page, changes, busy } = setup();
+  page.api.request = async () => snapshot({ enabled: false, revision: 0 });
+  await page.reloadForScope();
+  const response = deferred(), calls = [];
+  page.api.request = (path, method, body) => {
+    calls.push([path, method, JSON.parse(body)]);
+    return response.promise;
+  };
+  const first = page.setActive();
+  assert.equal(page.activeAction, '开启中');
+  assert.equal(page.active, false);
+  assert.equal(page.working, true);
+  await page.setActive();
+  assert.equal(calls.length, 1);
+  response.resolve(snapshot({ enabled: true, revision: 1 }));
+  await first;
+  assert.equal(page.activeAction, '');
+  assert.equal(page.active, true);
+  assert.equal(changes.length, 1);
+  assert.deepEqual(busy, [true, false]);
+});
+
+test('pausing a story waits for consent and a failed write restores the previously confirmed state', async () => {
+  const { page, errors, changes, busy } = setup();
+  await page.reloadForScope();
+  const dialog = deferred(), response = deferred();
+  page.getUIContext = () => ({ getPromptAction: () => ({ showDialog: () => dialog.promise }) });
+  let requests = 0;
+  page.api.request = async () => {
+    requests++;
+    await response.promise;
+    throw new Error('无法保存');
+  };
+  const first = page.setActive();
+  assert.equal(page.activeAction, '');
+  assert.equal(requests, 0);
+  dialog.resolve({ index: 1 });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(page.activeAction, '暂停中');
+  assert.equal(page.active, true);
+  await page.setActive();
+  assert.equal(requests, 1);
+  response.resolve();
+  await first;
+  assert.equal(page.activeAction, '');
+  assert.equal(page.active, true);
+  assert.equal(page.revision, 9);
+  assert.deepEqual(changes, []);
+  assert.deepEqual(errors, ['无法保存']);
+  assert.deepEqual(busy, [true, false]);
+});
+
 test('save keeps the original source, validates time limits, and cannot duplicate a successful write', async () => {
   const { page, errors, changes, busy } = setup();
   const long = { id: 'message-3', content: '长'.repeat(301) };
@@ -240,7 +293,9 @@ test('stale reads, a late confirmation, and a completed write cannot leak data i
   const response = deferred();
   page.api.request = () => response.promise;
   const delayed = page.setActive();
+  assert.equal(page.activeAction, '开启中');
   page.aboutToDisappear();
+  assert.equal(page.activeAction, '');
   page.api.token = 'account-2';
   response.resolve(snapshot());
   await delayed;

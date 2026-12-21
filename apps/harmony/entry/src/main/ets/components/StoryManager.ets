@@ -52,6 +52,7 @@ export struct StoryManager {
   @State private failure: string = '';
   @State private revision: number = -1;
   @State private active: boolean = false;
+  @State private activeAction: string = '';
   @State private stage: string = '';
   @State private turns: number = 0;
   @State private notes: StoryNote[] = [];
@@ -87,6 +88,7 @@ export struct StoryManager {
     this.notes = [];
     this.sources = [];
     this.active = false;
+    this.activeAction = '';
     this.stage = '';
     this.turns = 0;
     this.clearEditor();
@@ -148,7 +150,7 @@ export struct StoryManager {
   }
 
   private async change(method: http.RequestMethod, suffix: string, body: string, notice: string,
-    confirmTitle: string = '', confirmMessage: string = ''): Promise<void> {
+    confirmTitle: string = '', confirmMessage: string = '', activeAction: string = ''): Promise<void> {
     const scope = this.scope;
     if (!scope || !this.current(scope) || this.working || this.loading || this.revision < 0) { return; }
     this.working = true;
@@ -161,11 +163,15 @@ export struct StoryManager {
         });
         if (answer.index !== 1 || !this.current(scope)) { return; }
       }
+      // Show the requested change after confirmation, keeping the last saved
+      // state for permission checks and for rollback if the request fails.
+      this.activeAction = activeAction;
       const data = await this.api.request<StorySnapshot>(
         this.path(scope, suffix, method === http.RequestMethod.DELETE), method, body);
       if (!this.current(scope)) { return; }
       // The write has already succeeded. Never retry a mutation to refresh the chat view.
       this.adopt(data);
+      this.activeAction = '';
       this.scroller.scrollEdge(Edge.Top);
       this.onNotice(notice);
       try { await this.onChanged(); }
@@ -180,6 +186,7 @@ export struct StoryManager {
       } else { this.onError(error as Error); }
     } finally {
       if (this.current(scope)) {
+        this.activeAction = '';
         this.working = false;
         this.onWorking(false);
       }
@@ -187,11 +194,12 @@ export struct StoryManager {
   }
 
   private async setActive(): Promise<void> {
-    if (this.archived && !this.active) { return; }
+    if (this.failure || (this.archived && !this.active)) { return; }
     await this.change(http.RequestMethod.PATCH, '', JSON.stringify({ revision: this.revision, enabled: !this.active }),
       this.active ? '已暂停剧情延续，进度和约定仍保留' : '已开启剧情延续',
       this.active ? '暂停剧情延续？' : '',
-      '暂停后不再跨会话使用约定，关系进度停止累积。此角色以往的扮演回复将退出上下文，仍可在聊天记录查看。');
+      '暂停后不再跨会话使用约定，关系进度停止累积。此角色以往的扮演回复将退出上下文，仍可在聊天记录查看。',
+      this.active ? '暂停中' : '开启中');
   }
 
   private async reset(all: boolean): Promise<void> {
@@ -307,7 +315,7 @@ export struct StoryManager {
             .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
           Text(this.stage + ' · 已完成 ' + this.turns + ' 次互动').fontSize(14).fontColor(Colors.secondary)
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-        Text(this.active ? '已开启' : this.revision > 0 ? '已暂停' : '未开启')
+        Text(this.activeAction || (this.active ? '已开启' : this.revision > 0 ? '已暂停' : '未开启'))
           .fontSize(13).fontColor(this.active ? Colors.brand : Colors.secondary)
           .padding(7).borderRadius(12).backgroundColor(this.active ? Colors.mint : Colors.soft)
       }.width('100%')
@@ -317,8 +325,9 @@ export struct StoryManager {
         Text('角色已归档，可查看、删除约定或重置进度。').fontSize(14).lineHeight(22).fontColor(Colors.amber)
       }
       if (!this.archived || this.active) {
-        Button(this.active ? '暂停剧情延续' : '开启剧情延续').id('toggleStory')
+        Button(this.activeAction ? this.activeAction + '…' : this.active ? '暂停剧情延续' : '开启剧情延续').id('toggleStory')
           .attributeModifier(this.active ? secondaryAction : primaryAction)
+          .enabled(!this.working)
           .onClick(() => { this.setActive(); })
         Text('暂停后不再跨会话使用约定，也不增加互动次数。已有约定和进度仍保留在这里。')
           .fontSize(13).lineHeight(20).fontColor(Colors.secondary)

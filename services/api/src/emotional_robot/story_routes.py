@@ -45,6 +45,7 @@ def _sources(uid, cid):
             Conversation.mode == "roleplay",
             Conversation.deleted.is_(False),
             Message.role == "user",
+            Message.origin != "web_question",
             Message.user_id == uid,
             Message.deleted.is_(False),
             Message.context_allowed.is_(True),

@@ -7,7 +7,7 @@
 | 服务 | 配置 | 持久数据 |
 | --- | --- | --- |
 | `caddy` | 公网仅发布 80、443 TCP 与 443 UDP；域名自动 HTTPS | `caddy_data` 证书及密钥，`caddy_config` |
-| `api` | UID/GID 10001、只读根文件系统、单进程；没有宿主机端口映射 | `robot_private` 中的 `model-keys.key`、删除账本及其 WAL 文件 |
+| `api` | UID/GID 10001、只读根文件系统、单进程、没有宿主机端口映射 | `robot_private` 保留删除账本及其 WAL 文件，`ROBOT_SECRETS_DIR` 单独保存模型主密钥 |
 | `postgres` | pgvector/PostgreSQL 17；仅在内部数据库网络可达 | `robot_postgres` |
 
 `ROBOT_DEMO_MODE=false` 禁止演示账号登录，服务使用各用户单独保存的 Key，不配置共享模型 Key。每个用户先取得独立连接口令，再通过手机的 HTTPS 设置入口验证并保存自己的 Key。API 默认使用关键词检索；镜像没有安装或下载本地 embedding 模型，不能把开发机的混合检索评测结果套用于这套配置。
@@ -58,7 +58,7 @@ docker compose --env-file .env.production -f infra/compose.production.yaml exec 
 - 完成 HTTPS 路径下的多用户 Key 隔离、流式回复、停止/断网恢复、任务重启与容量验收，补充限流、配额、运行监控和告警。
 - 确定 SQLite 到 PostgreSQL 的数据迁移方案，并核对用户、会话、记忆、删除账本和加密 Key 的完整性；本配置不会自动迁移已有数据。
 - 设计并实际演练 PostgreSQL 备份与恢复。现有 `robot backup/restore` 仅支持 SQLite，不能用于这套 PostgreSQL 服务。
-- PostgreSQL 备份与 `robot_private` 内主密钥/删除账本必须作为协调恢复的一组保全；运行中的 SQLite 账本不能仅随意复制一个文件，应采用一致性备份或维护窗口。恢复较早数据库时还需要保留最新的删除账本并验证重放，防止已删除内容复活。主密钥遗失会使已存用户 Key 无法解密。
+- 升级前按 [v9 升级步骤](../docs/operations.md#v9-联网来源与隐私保护)将原主密钥复制到密钥挂载目录。PostgreSQL 默认使用 `infra/secrets-postgres`，属主为 10001。分别保全 PostgreSQL 一致性备份、独立主密钥及最新的 `robot_private` 删除账本。运行中的 SQLite 账本应采用一致性备份或维护窗口。恢复较早数据库时需要保留最新的删除账本并验证重放，防止已删除内容复活。
 - 将备份加密保存到受控的异机位置，制定恢复目标、口令轮换和灾难恢复流程；本轮未创建备份任务或声称通过恢复演练。
 
 不要使用 `docker compose down -v` 作为例行重启，它会删除命名卷。这个模板关闭 Caddy 管理 API；配置变更需通过受控重建/重启生效，操作时需考虑正在进行的聊天请求。
@@ -79,7 +79,7 @@ ROBOT_GID=填写部署账号的Linux组ID
 ROBOT_CADDY_IMAGE=填写已经验证的Caddy镜像及sha256摘要
 ```
 
-`infra/private` 应指向只有部署账号可访问的持久目录，包含 `robot.db`、`deletion-ledger.sqlite`、`model-keys.key`。迁移时先停止原后端写入，再用 SQLite backup API 分别生成主库和删除账本快照，并一起迁移加密主密钥。不要直接复制仍在写入的 `.db` 文件而漏掉 WAL。应用容器使用上述非 root UID/GID 访问目录，数据库和 API 没有宿主机端口映射。
+执行以下命令前，先按 [v9 升级步骤](../docs/operations.md#v9-联网来源与隐私保护)准备两个挂载目录。配置 `ROBOT_PRIVATE_DIR` 指向挂载好的加密数据卷（默认 `infra/private`），保留 `robot.db`、`deletion-ledger.sqlite` 及其 WAL。用 `ROBOT_SECRETS_DIR` 指定独立密钥位置（默认 `infra/secrets`），保存原来的 `model-keys.key` 和备份密钥 `backup.key`。两者均由应用 UID/GID 访问。不要直接复制仍在写入的数据库。设 `ROBOT_WEB_SEARCH_ENABLED=false` 可在整个实例停用网页查询。
 
 ```sh
 docker compose --env-file .env.public -f infra/compose.public.yaml config --quiet

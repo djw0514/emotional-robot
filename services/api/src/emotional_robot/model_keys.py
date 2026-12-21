@@ -1,5 +1,6 @@
 import json
 import os
+import sqlite3
 import threading
 import time
 from pathlib import Path
@@ -8,6 +9,7 @@ from cryptography.fernet import Fernet, InvalidToken
 from pydantic import SecretStr
 from sqlalchemy import select, update
 
+from .ledger import DeletionLedger
 from .models import User, UserModelCredential, UserModelKeyVersion
 
 
@@ -20,10 +22,21 @@ class KeyVersionConflict(KeyStoreError):
 
 
 class ModelKeyStore:
-    def __init__(self, factory, path: Path):
+    def __init__(self, factory, path: Path, *, ledger: DeletionLedger):
         self.factory = factory
         self.path = path
+        self.ledger = ledger
         self.lock = threading.Lock()
+
+    def _record_change(self, session, user_id, *, retire=True):
+        try:
+            self.ledger.record_credential(session, user_id, "model_key", retire=retire)
+        except (OSError, sqlite3.Error) as exc:
+            raise KeyStoreError("credential_journal_unavailable") from exc
+        if retire:
+            session.execute(
+                update(User).where(User.id == user_id).values(memory_epoch=User.memory_epoch + 1)
+            )
 
     def configured(self, user_id: str) -> bool:
         with self.factory() as session:
@@ -53,7 +66,7 @@ class ModelKeyStore:
                 with self.factory() as session:
                     if session.scalar(select(UserModelCredential.user_id).limit(1)):
                         raise KeyStoreError("encryption_key_missing")
-                self.path.parent.mkdir(parents=True, exist_ok=True)
+                self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
                 try:
                     descriptor = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
                 except FileExistsError:
@@ -91,6 +104,7 @@ class ModelKeyStore:
             if expected_version is not None and revision.version != expected_version:
                 raise KeyVersionConflict("model_key_changed")
             row = session.get(UserModelCredential, user_id)
+            self._record_change(session, user_id, retire=row is not None)
             if row is None:
                 session.add(UserModelCredential(user_id=user_id, encrypted_key=encrypted))
             else:
@@ -98,9 +112,12 @@ class ModelKeyStore:
                 row.updated_at = time.time()
             revision.version += 1
 
-    def delete(self, user_id: str):
+    def delete(self, user_id: str, *, expected_version: int | None = None):
         with self.factory.begin() as session:
             revision = self._locked_version(session, user_id)
+            if expected_version is not None and revision.version != expected_version:
+                raise KeyVersionConflict("model_key_changed")
+            self._record_change(session, user_id)
             row = session.get(UserModelCredential, user_id)
             if row:
                 session.delete(row)

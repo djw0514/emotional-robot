@@ -1,6 +1,7 @@
 """Durable deletion journal kept outside the application database and its snapshots."""
 
 import json
+import secrets
 import sqlite3
 import time
 import uuid
@@ -9,6 +10,7 @@ from pathlib import Path
 
 from sqlalchemy import delete, select, update
 
+from .db import reserve_private_file
 from .models import (
     ChatRun,
     DeletionReceipt,
@@ -18,6 +20,8 @@ from .models import (
     MemoryVersion,
     Message,
     User,
+    UserModelCredential,
+    UserModelKeyVersion,
 )
 
 
@@ -26,7 +30,7 @@ class DeletionLedger:
         self.path = Path(path)
 
     def ensure(self):
-        self.path.resolve().parent.mkdir(parents=True, exist_ok=True)
+        reserve_private_file(self.path)
         with closing(sqlite3.connect(self.path, timeout=30)) as db, db:
             db.execute("PRAGMA synchronous=FULL")
             db.execute(
@@ -77,6 +81,36 @@ class DeletionLedger:
         self._append(event)
         return event
 
+    def record_credential(self, session, user_id, target, *, retire=True):
+        """Fence older snapshots without copying either secret or its hash."""
+        if retire:
+            self.ensure()
+            self._append(
+                {
+                    "id": str(uuid.uuid4()),
+                    "kind": "credential",
+                    "user_id": user_id,
+                    "target": target,
+                }
+            )
+        # A ledger append may survive a failed primary commit. Under the
+        # user row lock, this explicit change supersedes any such older
+        # revocations of the same credential, never those of another user.
+        pending = {
+            event["id"]
+            for event in self.events()
+            if event.get("kind") == "credential"
+            and event["user_id"] == user_id
+            and event["target"] == target
+        }
+        if pending:
+            pending.difference_update(
+                session.scalars(
+                    select(DeletionReceipt.id).where(DeletionReceipt.user_id == user_id)
+                )
+            )
+            session.add_all(DeletionReceipt(id=event_id, user_id=user_id) for event_id in pending)
+
     def _append(self, event):
         with closing(sqlite3.connect(self.path, timeout=30)) as db, db:
             db.execute("PRAGMA synchronous=FULL")
@@ -95,6 +129,24 @@ class DeletionLedger:
             ]
 
 
+def invalidate_credential(session, user_id, target, *, new_token_hash=None):
+    # Caller holds the account row lock. Invalidate stale streams and any
+    # in-flight model key validation, including after rotating a login token.
+    values = {"memory_epoch": User.memory_epoch + 1}
+    if target == "token":
+        values["token_hash"] = new_token_hash or secrets.token_hex(32)
+    elif target == "model_key":
+        session.execute(delete(UserModelCredential).where(UserModelCredential.user_id == user_id))
+    else:
+        raise ValueError("Unknown credential type in deletion ledger")
+    session.execute(update(User).where(User.id == user_id).values(**values))
+    version = session.get(UserModelKeyVersion, user_id)
+    if version is None:
+        session.add(UserModelKeyVersion(user_id=user_id, version=1))
+    else:
+        version.version += 1
+
+
 def replay_deletions(factory, ledger):
     applied = 0
     for event in ledger.events():
@@ -106,6 +158,12 @@ def replay_deletions(factory, ledger):
                 ).rowcount
                 != 1
             ):
+                continue
+            if event.get("kind") == "credential":
+                if session.get(DeletionReceipt, event["id"]) is None:
+                    invalidate_credential(session, user_id, event["target"])
+                    session.add(DeletionReceipt(id=event["id"], user_id=user_id))
+                    applied += 1
                 continue
             if event.get("kind") == "story":
                 from .story import apply_story_event
@@ -143,7 +201,9 @@ def replay_deletions(factory, ledger):
                 .values(content="", memory_allowed=False, context_allowed=False)
             )
             if fresh:
-                from .models import ConversationSummary
+                from .models import ConversationSummary, WebReference
+
+                session.execute(delete(WebReference).where(WebReference.user_id == user_id))
 
                 session.execute(
                     update(ConversationSummary)

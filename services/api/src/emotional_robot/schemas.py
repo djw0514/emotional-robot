@@ -22,6 +22,8 @@ class MessageInput(Input):
     content: str = Field(min_length=1, max_length=8000)
     client_id: str = Field(min_length=1, max_length=100)
     remember: bool = True
+    web_mode: Literal["off", "auto", "search"] = "off"
+    private_turn: bool = False
 
 
 class MemoryInput(Input):

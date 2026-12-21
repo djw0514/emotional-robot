@@ -16,6 +16,7 @@ from .models import (
     Message,
     Task,
     User,
+    WebReference,
 )
 from .retrieval import queue_index
 
@@ -309,6 +310,7 @@ def request_deletion(session, item: Memory, *, ledger=None) -> Task:
             .values(memory_allowed=False, context_allowed=False, content="")
         )
     # Cached generations can contain remembered facts even in another conversation.
+    session.execute(delete(WebReference).where(WebReference.user_id == item.user_id))
     session.execute(
         update(ChatRun)
         .where(ChatRun.user_id == item.user_id)

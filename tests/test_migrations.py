@@ -17,8 +17,8 @@ def test_legacy_adoption_preserves_data(tmp_path):
         mid = memory.id
     with engine.begin() as conn:
         conn.exec_driver_sql("DROP TABLE alembic_version")
-    assert migrate(engine) == "0008_story"
-    assert migrate(engine) == "0008_story"
+    assert migrate(engine) == "0009_web_references"
+    assert migrate(engine) == "0009_web_references"
     with factory() as session:
         assert session.get(Memory, mid).content == "旧版本的记忆"
     assert "memory_embeddings" in inspect(engine).get_table_names()
@@ -114,7 +114,7 @@ def test_v8_preserves_chats_and_excludes_unsuccessful_roleplay_attempts(tmp_path
                             user_message_id=message.id,
                         )
                     )
-        assert migrate(engine) == "0008_story"
+        assert migrate(engine, "0008_story") == "0008_story"
         tables = {"story_settings", "story_turns", "story_notes"}
         assert tables <= set(inspect(engine).get_table_names())
         assert any(
@@ -133,9 +133,35 @@ def test_v8_preserves_chats_and_excludes_unsuccessful_roleplay_attempts(tmp_path
         with engine.begin() as connection:
             command.downgrade(config_for(connection), v7)
         assert not tables.intersection(inspect(engine).get_table_names())
-        assert migrate(engine) == "0008_story"
+        assert migrate(engine, "0008_story") == "0008_story"
         with factory() as session:
             assert len(session.scalars(select(Message)).all()) == 10
+    finally:
+        engine.dispose()
+
+
+def test_v9_migrates_an_existing_chat_and_keeps_it_when_dropping_references(tmp_path):
+    engine, factory = make_database(f"sqlite:///{tmp_path / 'web.db'}", initialize=False)
+    try:
+        migrate(engine, "0008_story")
+        with factory.begin() as session:
+            user, _ = issue_user(session, "搜索升级测试")
+            chat = Conversation(user_id=user.id)
+            session.add(chat)
+            session.flush()
+            session.add(
+                Message(
+                    user_id=user.id, conversation_id=chat.id, role="user", content="升级前的会话"
+                )
+            )
+        assert migrate(engine) == "0009_web_references"
+        assert "web_references" in inspect(engine).get_table_names()
+        with engine.begin() as connection:
+            command.downgrade(config_for(connection), "0008_story")
+        assert "web_references" not in inspect(engine).get_table_names()
+        assert migrate(engine) == "0009_web_references"
+        with factory() as session:
+            assert session.scalar(select(Message.content)) == "升级前的会话"
     finally:
         engine.dispose()
 

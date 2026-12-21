@@ -28,12 +28,15 @@ const managerMethods = managerSource.slice(0, managerSource.indexOf('  @Builder'
   .replace('export struct CompanionManager', 'export class CompanionManager');
 const turnMethods = readFileSync(new URL('../apps/harmony/entry/src/main/ets/services/ConversationTurns.ets', import.meta.url), 'utf8')
   .replace(/import[\s\S]*?from '[^']+';/g, '');
-const compiled = ts.transpileModule(stubs + turnMethods + managerMethods + '\n}\n' + methods + '\n}\nexport { Page, util };', {
+const intentSource = readFileSync(new URL('../apps/harmony/entry/src/main/ets/services/SearchIntent.ets', import.meta.url), 'utf8');
+const clientSource = readFileSync(new URL('../apps/harmony/entry/src/main/ets/services/ApiClient.ets', import.meta.url), 'utf8');
+const addressCheck = clientSource.slice(clientSource.indexOf('export function trustedServiceAddress'), clientSource.indexOf('export class ApiError'));
+const compiled = ts.transpileModule(stubs + addressCheck + intentSource + turnMethods + managerMethods + '\n}\n' + methods + '\n}\nexport { Page, util };', {
   compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.ES2020 },
   reportDiagnostics: true,
 });
 assert.equal(compiled.diagnostics.length, 0);
-const { Index, ApiError, Page, CompanionManager, util } = await import('data:text/javascript;base64,' +
+const { Index, ApiError, Page, CompanionManager, detectSearch, util } = await import('data:text/javascript;base64,' +
   Buffer.from(compiled.outputText).toString('base64'));
 
 function deferred() {
@@ -55,6 +58,434 @@ function setup() {
   };
   return page;
 }
+
+test('changing the endpoint, a failed login, and entering the background drop typed credentials', async () => {
+  const page = setup();
+  page.endpoint = 'https://old.example.org';
+  page.connectionToken = 'old';
+  page.changeEndpoint('https://new.example.org');
+  assert.equal(page.connectionToken, '');
+  page.connectionToken = 'new';
+  page.api.request = async () => { throw new ApiError(401, '口令无效'); };
+  await page.connect();
+  assert.equal(page.connectionToken, '');
+  assert.equal(page.api.token, '');
+  page.connectionToken = 'new';
+  page.appState.onApplicationBackground();
+  assert.equal(page.connectionToken, '');
+  page.endpoint = 'http://192.168.1.10';
+  page.connectionToken = 'not-for-LAN';
+  await page.connect();
+  assert.match(page.notice, /HTTPS/);
+});
+
+test('capabilities are opt-in for one account, private and paid commands fail closed on old servers', async () => {
+  const page = setup();
+  const sent = [];
+  page.api.chat = async (...args) => sent.push(args);
+  for (const draft of ['/无痕 不保存', '/搜 天气', '/无痕忘了空格']) {
+    page.input = draft;
+    await page.sendMessage();
+    assert.equal(page.input, draft);
+  }
+  assert.equal(sent.length, 0);
+  page.endpoint = 'https://robot.example.org';
+  page.connectionToken = 'own-token';
+  page.api.request = async path => {
+    if (path === '/v1/me') { return { web_search_enabled: true, private_turn_enabled: true, memory_enabled: true }; }
+    if (path === '/v1/model-settings') { return modelSettings(true); }
+    if (path === '/v1/characters') { return [character('reigen', 'roleplay', true)]; }
+    if (path.startsWith('/v1/conversations?')) { return [{ id: 'new', character_id: 'reigen' }]; }
+    return path.includes('/messages') ? [] : { items: [] };
+  };
+  await page.connect();
+  assert.equal(page.webEnabled, true);
+  assert.equal(page.privateEnabled, true);
+  assert.equal(page.sendMode, 'off');
+  page.chooseMode('auto');
+  page.resetAccount();
+  assert.equal(page.webEnabled, false);
+  assert.equal(page.privateEnabled, false);
+  assert.equal(page.sendMode, 'off');
+});
+
+test('search is single-use, auto persists only within this chat, and ordinary questions never opt in', async () => {
+  const page = setup();
+  page.webEnabled = true;
+  mockTurnHistory(page, 'completed');
+  const sent = [];
+  page.api.chat = async (chat, text, id, onEvent, mode) => { sent.push(mode); };
+  for (const [choice, draft] of [['', '今天天气怎么样？'], ['search', '青岛天气'], ['', '再聊聊'],
+    ['auto', '今天的新闻'], ['', '/搜　查询'], ['', '明天呢']]) {
+    if (choice) { page.chooseMode(choice); }
+    page.input = draft;
+    await page.sendMessage();
+  }
+  assert.deepEqual(sent, ['off', 'search', 'off', 'auto', 'search', 'auto']);
+  await page.openConversation('other');
+  assert.equal(page.sendMode, 'off');
+  for (const draft of ['/搜', '/搜缺少空格', '/搜 ' + '水'.repeat(513)]) {
+    page.input = draft;
+    await page.sendMessage();
+  }
+  assert.equal(sent.length, 6);
+});
+
+test('local search intent and previews match the backend fixtures, including automatic opt-outs', () => {
+  const page = setup();
+  page.webEnabled = true;
+  const fixtures = JSON.parse(readFileSync(new URL('../packages/contracts/search-intents.json', import.meta.url), 'utf8'));
+  for (const { text, query, block_auto } of fixtures) {
+    const intent = detectSearch(text);
+    assert.equal(intent.query || null, query, text);
+    assert.equal(intent.blockAuto, block_auto, text);
+    page.changeDraft(text);
+    page.chooseMode('auto');
+    assert.equal(page.draftMode(), query ? 'search' : block_auto ? 'off' : 'auto', text);
+    if (query) { assert.equal(page.searchWords(text), query, text); }
+  }
+  assert.equal(detectSearch('帮我搜一下').needsQuery, true);
+  assert.equal(detectSearch('白羽，帮我搜一下').needsQuery, true);
+  assert.equal(detectSearch('你能联网搜索吗？').needsQuery, undefined);
+});
+
+test('search previews preserve the original message and only chat applies to one draft', async () => {
+  const page = setup();
+  const sent = [];
+  mockTurnHistory(page, 'completed');
+  page.api.chat = async (chat, text, id, event, mode, enabled) => sent.push([text, mode, enabled]);
+  const text = '白羽，帮我搜一下明天青岛的天气';
+  page.changeDraft(text);
+  await page.sendMessage();
+  assert.deepEqual(sent.pop(), [text, 'off', false]);
+  page.webEnabled = true;
+  page.changeDraft(text);
+  assert.equal(page.searchWords(text), '明天青岛的天气');
+  assert.equal(page.draftMode(), 'search');
+  assert.equal(page.showSearchPreview(), true);
+  page.toggleChatOnly();
+  assert.equal(page.draftMode(), 'off');
+  assert.equal(page.showSearchPreview(), false);
+  page.toggleChatOnly();
+  assert.equal(page.draftMode(), 'search');
+  await page.sendMessage();
+  assert.deepEqual(sent.pop(), [text, 'search', true]);
+  page.chooseMode('auto');
+  page.changeDraft(text);
+  page.toggleChatOnly();
+  page.changeDraft(text + '吧');
+  await page.sendMessage();
+  assert.deepEqual(sent.pop(), [text + '吧', 'off', true]);
+  assert.equal(page.sendMode, 'auto');
+  for (const [draft, expected] of [[text, 'search'], ['不用联网搜索', 'off'], ['你会搜索吗', 'off'], ['天气如何', 'auto']]) {
+    page.changeDraft(draft);
+    await page.sendMessage();
+    assert.deepEqual(sent.pop(), [draft, expected, true]);
+  }
+  page.changeDraft(text);
+  page.chooseMode('off');
+  assert.equal(page.draftMode(), 'off');
+  page.changeDraft('');
+  page.changeDraft(text);
+  assert.equal(page.draftMode(), 'search');
+  page.privateEnabled = true;
+  page.chooseMode('private');
+  assert.equal(page.showSearchPreview(), false);
+  await page.sendMessage();
+  assert.deepEqual(sent.pop(), [text, 'private', true]);
+  page.changeDraft('/无痕 ' + text);
+  await page.sendMessage();
+  assert.deepEqual(sent.pop(), ['/无痕 ' + text, 'private', true]);
+});
+
+test('chat-only drafts stay offline after navigation, rejection, and retries', async () => {
+  const page = setup();
+  page.webEnabled = true;
+  mockTurnHistory(page, 'unknown');
+  page.changeDraft('帮我搜一下明天天气');
+  page.toggleChatOnly();
+  page.clearTurn();
+  assert.equal(page.chatOnly, true);
+  await page.openConversation('other');
+  assert.equal(page.chatOnly, false);
+  await page.openConversation('conversation');
+  assert.equal(page.draftMode(), 'off');
+  const sent = [];
+  page.api.chat = async (chat, text, id, event, mode) => {
+    sent.push(mode);
+    if (sent.length === 1) { throw new ApiError(422, '请重试'); }
+    if (sent.length === 2) { throw new Error('离线'); }
+  };
+  await page.sendMessage();
+  assert.equal(page.input, '帮我搜一下明天天气');
+  assert.equal(page.draftMode(), 'off');
+  await page.sendMessage();
+  assert.equal(page.retryAvailable, true);
+  await page.sendMessage(true);
+  assert.deepEqual(sent, ['off', 'off', 'off']);
+});
+
+test('only chat cancels a command or a manual search without affecting the next turn', async () => {
+  const page = setup();
+  page.webEnabled = true;
+  mockTurnHistory(page, 'completed');
+  const sent = [];
+  page.api.chat = async (chat, text, id, event, mode) => sent.push([text, mode]);
+  page.chooseMode('auto');
+  page.changeDraft('/搜缺少空格');
+  assert.equal(page.showSearchPreview(), false);
+  page.changeDraft('/搜 青岛潮汐');
+  assert.equal(page.showSearchPreview(), true);
+  page.toggleChatOnly();
+  await page.sendMessage();
+  assert.deepEqual(sent.pop(), ['青岛潮汐', 'off']);
+  assert.equal(page.draftMode(), 'auto');
+  page.chooseMode('search');
+  page.changeDraft('个人信息');
+  page.toggleChatOnly();
+  page.changeDraft('');
+  page.changeDraft('明天见');
+  assert.equal(page.draftMode(), 'off');
+});
+
+test('full-width commands use the same wire format and ambiguous requests are never dispatched', async () => {
+  const page = setup();
+  page.privateEnabled = true;
+  page.webEnabled = true;
+  const sent = [];
+  page.api.chat = async (chat, text, id, event, mode) => { sent.push([mode, text]); };
+  for (const draft of ['／无痕：私密', '／搜：关键词', '/搜 /无痕 秘密', '/无痕 ／搜 关键词',
+    '／无痕 无痕 /搜', '／搜　／无痕 内容']) {
+    page.input = draft;
+    await page.sendMessage();
+    assert.match(page.notice, /指令/);
+    assert.equal(page.input, draft);
+  }
+  page.chooseMode('search');
+  page.input = '／无痕 秘密';
+  await page.sendMessage();
+  assert.equal(sent.length, 0);
+  page.chooseMode('off');
+  page.input = '／无痕　秘密';
+  await page.sendMessage();
+  assert.equal(page.input, '');
+  page.input = '／搜 普通词';
+  await page.sendMessage();
+  assert.equal(page.input, '');
+  assert.deepEqual(sent, [['private', '/无痕　秘密'], ['search', '/搜 普通词']]);
+});
+
+test('disabling search removes pasted search commands and leaving private mode discards the private draft', async () => {
+  const page = setup();
+  page.webEnabled = true;
+  page.privateEnabled = true;
+  page.input = '/搜 天气';
+  page.chooseMode('off');
+  assert.equal(page.input, '天气');
+  assert.equal(page.draftMode(), 'off');
+  page.input = '/无痕 私密';
+  page.chooseMode('search');
+  assert.equal(page.input, '');
+  page.input = '关键词';
+  page.api.chat = async () => { throw new ApiError(422, '请修改搜索词'); };
+  await page.sendMessage();
+  assert.equal(page.input, '关键词');
+  assert.equal(page.draftMode(), 'search');
+});
+
+test('leaving the chat while creating a first conversation cancels a deferred private send', async () => {
+  const page = setup();
+  const response = deferred();
+  let sends = 0;
+  page.privateEnabled = true;
+  page.conversationId = '';
+  page.chooseMode('private');
+  page.input = '个人问题';
+  page.api.request = async (path, method) => method === 'POST' ? response.promise : [];
+  page.api.chat = async () => { sends++; };
+  const waiting = page.sendMessage();
+  page.leaveChat();
+  response.resolve({ id: 'new' });
+  await waiting;
+  assert.equal(sends, 0);
+  assert.equal(page.input, '');
+});
+
+test('web mode and request ID survive a disconnect, a different chat, and retry', async () => {
+  for (const choice of ['search', 'auto']) {
+    const page = setup();
+    page.webEnabled = true;
+    mockTurnHistory(page, 'unknown');
+    const sent = [];
+    page.api.chat = async (chat, text, id, event, mode) => {
+      sent.push([chat, text, id, mode]);
+      if (sent.length === 1) { throw new Error('离线'); }
+    };
+    page.input = '潮汐';
+    page.chooseMode(choice);
+    await page.sendMessage();
+    assert.equal(page.pendingMode, choice);
+    await page.openConversation('other');
+    assert.equal(page.pendingMode, 'off');
+    await page.openConversation('conversation');
+    assert.equal(page.pendingMode, choice);
+    assert.equal(sent.length, 1);
+    page.input = '新的草稿';
+    await page.sendMessage(true);
+    assert.deepEqual(sent[0], sent[1]);
+    assert.equal(page.input, '新的草稿');
+    assert.equal(page.sendMode, 'off');
+  }
+});
+
+test('web states are request-bound, and completed links stay visible if refresh fails', async () => {
+  const page = setup();
+  const sources = [{ title: '来源', url: 'https://example.org/forecast' }];
+  const result = deferred();
+  let onEvent;
+  page.api.request = async () => { throw new Error('离线'); };
+  page.api.chat = async (_chat, _text, _id, event) => { onEvent = event; await result.promise; };
+  page.webEnabled = true;
+  page.input = '/搜 天气';
+  const sending = page.sendMessage();
+  onEvent('web', { status: 'searching' });
+  assert.match(page.webProgress(page.webStatus), /搜索/);
+  onEvent('web', { status: 'reading' });
+  assert.match(page.webProgress(page.webStatus), /阅读/);
+  onEvent('token', { text: '今日天气' });
+  onEvent('completed', { sources: [...sources, ...sources, { title: 'bad', url: 'javascript:alert(1)' }] });
+  result.resolve();
+  await sending;
+  assert.deepEqual(page.messages.at(-1).sources, sources);
+  assert.equal(page.webStatus, '');
+  page.resetAccount();
+  onEvent('web', { status: 'ready', sources });
+  assert.equal(page.webStatus, '');
+  assert.deepEqual(page.messages, []);
+});
+
+test('automatic mode reports unused tools and context only counts actual sources', async () => {
+  const page = setup();
+  page.webEnabled = true;
+  page.chooseMode('auto');
+  page.input = '晚安';
+  page.api.chat = async (_chat, _text, _id, event) => {
+    event('token', { text: '晚安' });
+    event('web', { status: 'unused' });
+  };
+  await page.sendMessage();
+  assert.match(page.notice, /未使用/);
+  page.api.request = async () => ({ web_status: 'unused', sections: [{ name: 'web', source_count: 0 }] });
+  await page.showContext();
+  assert.match(page.contextWeb, /未使用/);
+  page.api.request = async () => ({ web_mode: 'search', web_status: 'ready', sections: [{ name: 'web', source_count: 3 }] });
+  await page.showContext();
+  assert.match(page.contextWeb, /本次搜索.*3 条/);
+  page.clearTurn();
+  assert.equal(page.contextWeb, '');
+});
+
+test('source cards show only validated URLs and open them only after confirmation', async () => {
+  const page = setup();
+  const opened = [];
+  let answer = 0;
+  page.getUIContext = () => ({
+    getPromptAction: () => ({ showDialog: async () => ({ index: answer }) }),
+    getHostContext: () => ({ startAbility: async want => opened.push(want.uri) }),
+  });
+  for (const url of ['file:///private', 'http://example.org', 'https://127.0.0.1', 'https://example.org@evil.org',
+    'https://example.org/\u202espoof', 'https://example.org/\\x', 'https://localhost', 'https://secure.local/file']) {
+    assert.equal(page.safeSources([{ title: '网页', url }]).length, 0);
+  }
+  const url = 'https://news.example.org/index?q=day';
+  await page.openSource(url);
+  assert.deepEqual(opened, []);
+  answer = 1;
+  await page.openSource(url);
+  assert.deepEqual(opened, [url]);
+});
+
+test('private replies last only until the next interaction and never enter a retry or draft', async () => {
+  for (const exit of ['refresh', 'background', 'tab', 'switch', 'send', 'disconnect']) {
+    const page = setup();
+    page.privateEnabled = true;
+    page.chooseMode('private');
+    page.input = '临时问题';
+    const paths = mockTurnHistory(page, 'completed');
+    const sent = [];
+    page.api.chat = async (chat, text, id, event, mode) => {
+      sent.push(mode);
+      event('token', { text: '临时回答' });
+    };
+    await page.sendMessage();
+    assert.deepEqual(sent, ['private']);
+    assert.equal(page.sendMode, 'off');
+    assert.equal(page.input + page.pendingText, '');
+    assert.equal(page.retryAvailable, false);
+    assert.equal(paths.length, 0);
+    assert.deepEqual(page.messages.map(item => item.content), ['临时问题', '临时回答']);
+    assert.ok(page.messages.every(item => item.private_turn));
+    if (exit === 'refresh') { await page.refreshMessages(); }
+    if (exit === 'background') { page.appState.onApplicationBackground(); }
+    if (exit === 'switch') { await page.openConversation('other'); }
+    if (exit === 'tab') { page.leaveChat(); }
+    if (exit === 'disconnect') { page.disconnect(); }
+    if (exit === 'send') { page.input = '继续'; await page.sendMessage(); assert.equal(sent.at(-1), 'off'); }
+    assert.ok(!JSON.stringify(page.messages).includes('临时'));
+  }
+});
+
+test('an interrupted private request clears previews without retaining the original message or retry ID', async () => {
+  for (const action of ['fail', 'stop', 'background', 'tab']) {
+    const page = setup();
+    page.privateEnabled = true;
+    page.webEnabled = true;
+    page.chooseMode('auto');
+    page.input = '/无痕　私密内容';
+    const result = deferred();
+    const modes = [];
+    page.api.chat = async (_chat, _text, _id, event, mode) => {
+      modes.push(mode);
+      event('token', { text: '私密片段' });
+      return result.promise;
+    };
+    page.api.cancel = () => result.reject(new Error('已停止'));
+    const sending = page.sendMessage();
+    assert.equal(page.pendingText, '');
+    if (action === 'fail') { result.reject(new Error('私密错误不可展示')); }
+    if (action === 'stop') { page.stopReply('停止', false); }
+    if (action === 'background') { page.appState.onApplicationBackground(); }
+    if (action === 'tab') { page.leaveChat(); }
+    await sending;
+    assert.deepEqual(modes, ['private']);
+    assert.equal(page.messages.length, 0);
+    assert.equal(page.replyPreview + page.input + page.pendingClientId + page.pendingText, '');
+    assert.equal(page.retryAvailable, false);
+    assert.doesNotMatch(page.notice, /私密/);
+  }
+});
+
+test('private drafts cannot be parked, forwarded to a search, or sent after a malformed directive', async () => {
+  const page = setup();
+  page.privateEnabled = true;
+  page.webEnabled = true;
+  const modes = [];
+  page.api.chat = async (_chat, _text, _id, event, mode) => modes.push(mode);
+  mockTurnHistory(page, 'completed');
+  page.chooseMode('private');
+  page.input = '/搜 测试';
+  await page.sendMessage();
+  page.input = '/无痕忘记加空格';
+  await page.sendMessage();
+  assert.equal(modes.length, 0);
+  page.input = '不应缓存的草稿';
+  await page.openConversation('other');
+  await page.openConversation('conversation');
+  assert.equal(page.input, '');
+  page.input = '/无痕 只写一半';
+  page.appState.onApplicationBackground();
+  assert.equal(page.input, '');
+});
 
 test('input hints count UTF-8 bytes, escaping scenes, and drop estimates from a previous chat', async () => {
   const page = setup();
@@ -344,7 +775,7 @@ test('double connection taps cannot race authentication or clear a newer connect
   const page = setup();
   const response = deferred();
   let authentications = 0;
-  page.endpoint = 'http://192.168.1.10:8000';
+  page.endpoint = 'https://robot.example.org';
   page.connectionToken = 'token';
   page.api.request = () => { authentications++; return response.promise; };
   const connecting = page.connect();
@@ -850,6 +1281,103 @@ test('foreground history refresh leaves a partially written correction untouched
   assert.equal(page.detailContent, '纠正到一半');
 });
 
+test('memory toggles remain responsive, serialize writes and keep chat drafts until the final setting is saved', async () => {
+  const page = setup();
+  page.tab = Page.Memories;
+  const first = deferred(), next = deferred();
+  const writes = [];
+  page.api.request = (path, method, body) => {
+    assert.equal(path, '/v1/memory-settings');
+    assert.equal(method, 'PATCH');
+    writes.push(JSON.parse(body));
+    return writes.length === 1 ? first.promise : next.promise;
+  };
+  const update = page.setMemoryEnabled(false);
+  assert.equal(page.memoryEnabled, false);
+  assert.equal(page.memorySaving, true);
+  assert.equal(page.working, false);
+  await page.setMemoryEnabled(true);
+  assert.equal(page.memoryEnabled, true);
+  await page.setMemoryEnabled(false);
+  await page.setMemoryEnabled(true);
+  assert.deepEqual(writes, [{ memory_enabled: false }]);
+  page.tab = Page.Chat;
+  page.characterId = 'another-role';
+  page.conversationId = 'another-chat';
+  page.input = '新角色的消息';
+  page.notice = '其他操作';
+  let sent = 0;
+  page.api.chat = async () => { sent++; };
+  await page.sendMessage();
+  assert.equal(sent, 0);
+  assert.equal(page.input, '新角色的消息');
+  first.resolve({ memory_enabled: false });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(writes, [{ memory_enabled: false }, { memory_enabled: true }]);
+  assert.equal(page.memorySaving, true);
+  assert.equal(page.memoryEnabled, true);
+  next.resolve({ memory_enabled: true });
+  await update;
+  await page.setMemoryEnabled(true);
+  assert.equal(writes.length, 2);
+  assert.equal(page.memorySaving, false);
+  assert.equal(page.memoryEnabled, true);
+  assert.equal(page.working, false);
+  assert.equal(page.notice, '其他操作');
+  assert.equal(page.input, '新角色的消息');
+  assert.equal(page.characterId, 'another-role');
+  assert.equal(page.conversationId, 'another-chat');
+});
+
+test('an old memory toggle cannot write the queued setting or clear a pending request for a new account', async () => {
+  for (const fails of [true, false]) {
+    const page = setup();
+    const first = deferred(), next = deferred();
+    let count = 0;
+    page.api.request = () => ++count === 1 ? first.promise : next.promise;
+    const old = page.setMemoryEnabled(false);
+    await page.setMemoryEnabled(true);
+    page.disconnect();
+    assert.equal(page.connected, false);
+    assert.equal(page.memorySaving, false);
+    page.connected = true;
+    page.memoryEnabled = false;
+    page.notice = '新账号';
+    const update = page.setMemoryEnabled(true);
+    if (fails) { first.reject(new Error('旧账号')); } else { first.resolve({ memory_enabled: false }); }
+    await old;
+    assert.equal(page.memorySaving, true);
+    assert.equal(page.memoryEnabled, true);
+    assert.equal(page.notice, '新账号');
+    assert.equal(count, 2);
+    next.resolve({ memory_enabled: true });
+    await update;
+    assert.equal(page.memorySaving, false);
+  }
+});
+
+test('a failed final memory change rolls back to the latest saved value, and a lost reply still flushes the last tap', async () => {
+  for (const lostFirst of [false, true]) {
+    const page = setup();
+    const first = deferred();
+    const writes = [];
+    page.api.request = async (path, method, body) => {
+      writes.push(JSON.parse(body).memory_enabled);
+      if (writes.length === 1) { return first.promise; }
+      if (!lostFirst) { throw new Error('最后一次保存失败'); }
+      return { memory_enabled: true };
+    };
+    const update = page.setMemoryEnabled(false);
+    await page.setMemoryEnabled(true);
+    if (lostFirst) { first.reject(new Error('未收到响应')); } else { first.resolve({ memory_enabled: false }); }
+    await update;
+    assert.deepEqual(writes, [false, true]);
+    assert.equal(page.memorySaving, false);
+    assert.equal(page.memoryEnabled, lostFirst);
+    assert.equal(page.notice, lostFirst ? '' : '最后一次保存失败');
+  }
+});
+
 test('a rejected memory toggle reverts the optimistic switch value', async () => {
   const page = setup();
   const update = deferred();
@@ -859,6 +1387,7 @@ test('a rejected memory toggle reverts the optimistic switch value', async () =>
   update.reject(new Error('未保存'));
   await toggling;
   assert.equal(page.memoryEnabled, true);
+  assert.equal(page.memorySaving, false);
   assert.equal(page.working, false);
   assert.equal(page.notice, '未保存');
 });
@@ -927,6 +1456,80 @@ function manager() {
   editor.mounted = true;
   return editor;
 }
+
+test('roles are selectable before separate worldbook and profile reads settle, with editing guarded', async () => {
+  const editor = manager();
+  const cards = deferred(), books = deferred(), persona = deferred();
+  const calls = [], selections = [], errors = [];
+  editor.onSelect = id => selections.push(id);
+  editor.onError = error => errors.push(error.message);
+  editor.api.request = path => {
+    calls.push(path);
+    if (path === '/v1/characters') { return cards.promise; }
+    return path === '/v1/worldbooks' ? books.promise : persona.promise;
+  };
+  const refresh = editor.reloadForScope();
+  assert.deepEqual(calls.sort(), ['/v1/characters', '/v1/persona', '/v1/worldbooks']);
+  cards.resolve([character('first'), character('second')]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(editor.loading, true);
+  assert.equal(editor.canEditSection(), false);
+  editor.selectCard('second');
+  editor.disabled = true;
+  editor.selectCard('first');
+  editor.disabled = false;
+  editor.selectCard('missing');
+  assert.deepEqual(selections, ['second']);
+  books.reject(new Error('世界书加载失败'));
+  persona.resolve({ name: '称呼', description: '', revision: 3 });
+  await refresh;
+  assert.equal(editor.canEditSection(), true);
+  assert.equal(editor.personaName, '称呼');
+  editor.showSection(1);
+  assert.equal(editor.canEditSection(), false);
+  editor.showSection(2);
+  assert.equal(editor.canEditSection(), true);
+  assert.deepEqual(errors, ['世界书加载失败']);
+});
+
+test('changing role retains selectable cards and profile edits but a changed account or address does not', async () => {
+  for (const change of ['token', 'baseUrl']) {
+    const editor = manager();
+    editor.api.baseUrl = 'https://robot.example.org';
+    const cards = [character('first'), character('second')];
+    editor.api.request = async path => path === '/v1/characters' ? cards :
+      path === '/v1/worldbooks' ? [{ id: 'book-a' }] : { name: '已有称呼', description: '', revision: 2 };
+    editor.characterId = 'first';
+    await editor.reloadForScope();
+    editor.editPersonaName('我的草稿');
+    editor.characterId = 'second';
+    const older = deferred();
+    editor.api.request = () => older.promise;
+    const switching = editor.reloadForScope();
+    assert.equal(editor.canSelectCard(), true);
+    assert.equal(editor.canEditSection(), false);
+    assert.equal(editor.personaName, '我的草稿');
+    editor.api[change] = change === 'token' ? 'account-b' : 'https://other.example.org';
+    assert.equal(editor.canSelectCard(), false);
+    const fresh = deferred();
+    editor.api.request = async path => path === '/v1/characters' ? fresh.promise :
+      path === '/v1/worldbooks' ? [] : { name: '新称呼', description: '', revision: 1 };
+    const next = editor.reloadForScope();
+    assert.equal(editor.canSelectCard(), false);
+    assert.deepEqual(editor.characters, []);
+    assert.deepEqual(editor.books, []);
+    assert.equal(editor.personaName, '');
+    assert.equal(editor.personaNameEdited, false);
+    older.resolve(cards);
+    await switching;
+    assert.equal(editor.loading, true);
+    assert.deepEqual(editor.characters, []);
+    fresh.resolve([character('new')]);
+    await next;
+    assert.deepEqual(editor.characters.map(card => card.id), ['new']);
+    assert.equal(editor.personaName, '新称呼');
+  }
+});
 
 test('character editor preserves six fields and sends the server revision on an update', async () => {
   const editor = manager();
@@ -1040,6 +1643,147 @@ test('saving only persona description leaves the account label unconfirmed as a 
   assert.deepEqual(saved, { description: '今天先听我说', revision: 4 });
   assert.equal(editor.personaName, '账号标签');
   assert.equal(editor.personaRevision, 5);
+});
+
+test('a role tap shows its destination and starts both independent reads before any response', async () => {
+  const page = setup();
+  page.tab = Page.Characters;
+  page.characters = [character('reigen')];
+  page.input = '原来的草稿';
+  const cards = deferred();
+  const chats = deferred();
+  const messages = deferred();
+  const calls = [];
+  page.api.request = async path => {
+    calls.push(path);
+    if (path === '/v1/characters') { return cards.promise; }
+    if (path.startsWith('/v1/conversations?')) { return chats.promise; }
+    if (path.endsWith('/messages')) { return messages.promise; }
+    return { items: [] };
+  };
+  const opening = page.chooseCharacter('reigen');
+  assert.equal(page.tab, Page.Chat);
+  assert.match(page.openingChat, /灵幻新隆/);
+  assert.deepEqual(calls, ['/v1/characters', '/v1/conversations?character_id=reigen']);
+  cards.resolve(page.characters);
+  chats.resolve([{ id: 'second', character_id: 'reigen' }]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.at(-1), '/v1/conversations/second/messages');
+  assert.equal(page.characterId, 'companion');
+  assert.equal(page.input, '原来的草稿');
+  messages.resolve([{ id: 'new' }]);
+  await opening;
+  assert.equal(page.openingChat, '');
+  assert.equal(page.characterId, 'reigen');
+  assert.equal(page.messages[0].id, 'new');
+  assert.equal(page.working, false);
+});
+
+test('leaving a pending role switch must not pull the user back or overwrite a newer request', async () => {
+  const page = setup();
+  page.tab = Page.Characters;
+  const first = deferred();
+  const second = deferred();
+  page.api.request = async path => {
+    if (path === '/v1/characters') { return [character('one'), character('two')]; }
+    if (path.endsWith('=one')) { return first.promise; }
+    if (path.endsWith('=two')) { return second.promise; }
+    throw new Error('不得继续读取已取消的会话');
+  };
+  const opening = page.chooseCharacter('one');
+  page.leaveChat();
+  page.tab = Page.Settings;
+  assert.equal(page.working, false);
+  assert.equal(page.openingChat, '');
+  page.tab = Page.Characters;
+  const next = page.chooseCharacter('two');
+  first.reject(new Error('旧的请求超时'));
+  await opening;
+  assert.equal(page.working, true);
+  assert.equal(page.notice, '');
+  assert.equal(page.onBackPress(), true);
+  assert.equal(page.tab, Page.Characters);
+  second.resolve([]);
+  await next;
+  assert.equal(page.working, false);
+  assert.equal(page.characterId, 'companion');
+  assert.equal(page.tab, Page.Characters);
+});
+
+test('back and reselect coalesce a first conversation POST already sent', async () => {
+  const page = setup();
+  page.tab = Page.Characters;
+  const post = deferred();
+  let creates = 0;
+  page.api.request = async (path, method) => {
+    if (path === '/v1/characters') { return [character('new')]; }
+    if (method === 'POST') { creates++; return post.promise; }
+    if (path.startsWith('/v1/memories')) { return { items: [] }; }
+    return [];
+  };
+  const first = page.chooseCharacter('new');
+  await new Promise(resolve => setImmediate(resolve));
+  page.onBackPress();
+  const second = page.chooseCharacter('new');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(creates, 1);
+  post.resolve({ id: 'created', character_id: 'new' });
+  await Promise.all([first, second]);
+  assert.equal(page.conversationId, 'created');
+  assert.equal(page.firstChats.size, 0);
+});
+
+test('history refresh does not block cached rows, and detail and message reads run together', async () => {
+  const page = setup();
+  page.tab = Page.Chat;
+  const list = deferred();
+  const detail = deferred();
+  const messages = deferred();
+  const calls = [];
+  page.conversations = [{ id: 'other' }];
+  page.api.request = async path => {
+    calls.push(path);
+    if (path.startsWith('/v1/conversations?')) { return list.promise; }
+    if (path.endsWith('/messages')) { return messages.promise; }
+    if (path.endsWith('/other')) { return detail.promise; }
+    return { items: [] };
+  };
+  const listing = page.showHistory();
+  assert.equal(page.historyLoading, true);
+  assert.equal(page.working, false);
+  const opening = page.openConversation('other');
+  assert.ok(page.openingChat);
+  assert.equal(page.historyLoading, false);
+  assert.deepEqual(calls.slice(-2), ['/v1/conversations/other', '/v1/conversations/other/messages']);
+  messages.resolve([{ id: 'latest' }]);
+  detail.resolve({ id: 'other', character_id: 'companion' });
+  await opening;
+  list.resolve([{ id: 'stale' }]);
+  await listing;
+  assert.equal(page.conversationId, 'other');
+  assert.equal(page.messages[0].id, 'latest');
+  assert.equal(page.conversations[0].id, 'other');
+  assert.equal(page.chatPanel, '');
+});
+
+test('passive refresh never locks send modes or replaces a newer reading of the same chat', async () => {
+  const page = setup();
+  page.webEnabled = true;
+  const old = deferred();
+  let reads = 0;
+  page.api.request = async path => {
+    if (path.endsWith('/messages')) { return ++reads === 1 ? old.promise : [{ id: 'current' }]; }
+    return { items: [] };
+  };
+  const first = page.recoverConversation(true);
+  assert.equal(page.working, false);
+  page.chooseMode('auto');
+  assert.equal(page.sendMode, 'auto');
+  await page.recoverConversation(true);
+  old.resolve([{ id: 'stale' }]);
+  await first;
+  assert.equal(page.messages[0].id, 'current');
+  assert.equal(page.sendMode, 'auto');
 });
 
 test('a partial history switch never pairs the new conversation with the old messages', async () => {

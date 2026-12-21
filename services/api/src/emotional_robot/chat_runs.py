@@ -18,11 +18,14 @@ from .models import (
     Persona,
     Task,
     User,
+    UserModelKeyVersion,
+    WebReference,
 )
 from .prompt_builder import PromptBudgetError, build_prompt
 from .state_engine import update_state
 from .story import record_turn, story_context
 from .summaries import SUMMARY_WINDOW, as_summary, refresh_summary
+from .turn_options import TurnOptions
 from .worldbook import activate_entries
 
 # A hard lifetime shared by admission, upstream reads, token checks and commit.
@@ -42,6 +45,9 @@ class Turn:
     context_epoch: int
     created_at: float
     memories: list[dict]
+    options: TurnOptions
+    input_limit: int = 0
+    sources: list[dict] = field(default_factory=list)
     history: list[dict] = field(default_factory=list)
     messages: list[dict] = field(default_factory=list)
     saved_content: str | None = None
@@ -84,9 +90,16 @@ def _check_admission(session, conversation_id):
     )
 
 
-def _replay(session, run, user, character_id, content, context_epoch, story_expiry):
+def _replay(session, run, user, character_id, content, context_epoch, story_expiry, options):
     source = session.get(Message, run.user_message_id)
-    if not source or source.content != content:
+    if (
+        options.private
+        or not source
+        or source.deleted
+        or source.content != content
+        or run.prompt_manifest.get("web_mode", "off") != options.mode
+        or run.prompt_manifest.get("inline_sources", False) != options.inline_sources
+    ):
         raise HTTPException(409, "此请求编号已用于其他消息")
     if (
         run.status != "completed"
@@ -121,6 +134,17 @@ def _replay(session, run, user, character_id, content, context_epoch, story_expi
         memories=[{"id": mid} for mid in run.memory_ids if mid in ids],
         saved_content=run.content,
         story_expiry=story_expiry,
+        options=options,
+        sources=(
+            session.scalar(
+                select(WebReference.sources).where(
+                    WebReference.run_id == run.id, WebReference.user_id == user.id
+                )
+            )
+            or []
+        )
+        if options.web
+        else [],
     )
 
 
@@ -154,18 +178,25 @@ def _recent_messages(session, message):
 
 
 def _assemble(
-    session, settings, user, character, conversation, run, history, memories, content, story
+    session, settings, user, character, conversation, run, history, memories, options, story
 ):
-    persona = session.get(Persona, user.id)
-    state = session.get(CharacterState, (user.id, character.id))
+    # Never let query generation depend on history, saved agreements or the
+    # account profile. Web and private turns receive only the card and question.
+    isolated = options.mode != "off"
+    persona = session.get(Persona, user.id) if not isolated else None
+    state = session.get(CharacterState, (user.id, character.id)) if not isolated else None
     # If the live window starts with an answer, leave it with the preceding
     # question for the excerpt. Otherwise both sides of this turn get dropped.
     start = max(0, len(history) - 20)
     if start and history[start]["role"] == "assistant" and history[start - 1]["role"] == "user":
         start += 1
     live = history[start:]
-    summary = refresh_summary(
-        session, user.id, conversation, run.context_epoch, recent=history, keep_recent=len(live)
+    summary = (
+        None
+        if isolated
+        else refresh_summary(
+            session, user.id, conversation, run.context_epoch, recent=history, keep_recent=len(live)
+        )
     )
     try:
         return build_prompt(
@@ -176,7 +207,9 @@ def _assemble(
                 "mode": conversation.mode,
             },
             history=live,
-            world_entries=activate_entries(session, user.id, character.id, history),
+            world_entries=[]
+            if isolated
+            else activate_entries(session, user.id, character.id, history),
             memories=memories,
             story=story,
             persona={
@@ -186,37 +219,62 @@ def _assemble(
                 "name_explicit": getattr(persona, "name_explicit", False),
             }
             if persona
-            else {"name": user.name},
-            scene=conversation.scene,
+            else ({} if isolated else {"name": user.name}),
+            scene="" if isolated else conversation.scene,
             summary=as_summary(summary, recent=history) if summary else None,
-            state=update_state(state.values if state else {}, content),
+            state=None
+            if isolated
+            else update_state(state.values if state else {}, options.question),
             context_epoch=run.context_epoch,
             model_context_tokens=settings.model_context_tokens,
+            web_mode=options.mode,
         )
     except PromptBudgetError:
         raise HTTPException(422, "上下文超出预算，请缩短本条消息或角色设定") from None
 
 
-def prepare_turn(factory, settings, retriever, user_id, conversation_id, body) -> Turn:
+def prepare_turn(
+    factory,
+    settings,
+    retriever,
+    user_id,
+    conversation_id,
+    body,
+    options: TurnOptions,
+    *,
+    expected_credential_version: int,
+) -> Turn:
     key = (ChatRun.conversation_id == conversation_id, ChatRun.client_id == body.client_id)
     # Network embedding must not hold the user's write lock. Don't send a replay
     # or roleplay input to an embedding service. Recheck ownership and ID below.
     with factory() as preview:
         mode = available_conversation(preview, conversation_id, user_id).mode
         embed = (
-            mode == "companion"
+            options.mode == "off"
+            and mode == "companion"
             and retriever.embedder is not None
             and preview.scalar(select(ChatRun.id).where(*key)) is None
         )
     vector = retriever.prepare(body.content) if embed else None
     with factory.begin() as session:
         lock_user(session, user_id)
+        # The provider may still hold an old key if a credential changed while
+        # waiting for embeddings or this lock. Fence the gap before turn_valid
+        # takes over with the memory epoch captured inside this transaction.
+        user, version = session.execute(
+            select(User, UserModelKeyVersion.version)
+            .outerjoin(UserModelKeyVersion, UserModelKeyVersion.user_id == User.id)
+            .where(User.id == user_id)
+        ).one()
+        if (version or 0) != expected_credential_version:
+            raise HTTPException(409, "model_key_changed")
         conversation = available_conversation(session, conversation_id, user_id)
         character = resolve_character(session, user_id, conversation.character_id)
-        user = session.get(User, user_id)
+        if options.web and user.is_demo:
+            raise HTTPException(403, "web_disabled")
         story = (
             story_context(session, user_id, character.id)
-            if conversation.mode == "roleplay"
+            if conversation.mode == "roleplay" and options.mode == "off"
             else None
         )
         story_expiry = (
@@ -231,7 +289,14 @@ def prepare_turn(factory, settings, retriever, user_id, conversation_id, body) -
         existing = session.scalar(select(ChatRun).where(*key))
         if existing:
             return _replay(
-                session, existing, user, character.id, body.content, context_epoch, story_expiry
+                session,
+                existing,
+                user,
+                character.id,
+                body.content,
+                context_epoch,
+                story_expiry,
+                options,
             )
 
         _check_admission(session, conversation_id)
@@ -240,11 +305,16 @@ def prepare_turn(factory, settings, retriever, user_id, conversation_id, body) -
             user_id=user_id,
             client_id=body.client_id,
             role="user",
-            content=body.content,
+            content="" if options.private else body.content,
+            origin="private"
+            if options.private
+            else ("web_question" if options.web else "conversation"),
+            deleted=options.private,
             # The current input is appended explicitly. Only a committed pair
             # may enter later roleplay history, even after a crash and retry.
-            context_allowed=conversation.mode != "roleplay",
-            memory_allowed=body.remember
+            context_allowed=conversation.mode != "roleplay" and options.mode == "off",
+            memory_allowed=options.mode == "off"
+            and body.remember
             and user.memory_enabled
             and conversation.mode == "companion",
         )
@@ -274,13 +344,16 @@ def prepare_turn(factory, settings, retriever, user_id, conversation_id, body) -
         session.add(run)
         session.flush()
         memories = []
-        if conversation.mode == "companion":
+        if conversation.mode == "companion" and options.mode == "off":
             results = retriever.search(session, user_id, character.id, body.content, vector=vector)
             memories = [
                 {key: row[key] for key in ("id", "content", "revision", "predicate")}
                 for row in results["items"]
             ]
-        history = _recent_messages(session, message)
+        if options.mode != "off":
+            history = [{"id": message.id, "role": "user", "content": options.question}]
+        else:
+            history = _recent_messages(session, message)
         bundle = _assemble(
             session,
             settings,
@@ -290,10 +363,17 @@ def prepare_turn(factory, settings, retriever, user_id, conversation_id, body) -
             run,
             history,
             memories,
-            body.content,
+            options,
             story,
         )
-        run.prompt_manifest = bundle.manifest
+        if options.private:
+            run.prompt_manifest = {}
+        else:
+            run.prompt_manifest = bundle.manifest
+            if options.web:
+                run.prompt_manifest.update(
+                    web_mode=options.mode, inline_sources=options.inline_sources
+                )
         included = set(bundle.manifest["memory_ids"])
         return Turn(
             run_id=run.id,
@@ -307,6 +387,8 @@ def prepare_turn(factory, settings, retriever, user_id, conversation_id, body) -
             memories=[item for item in memories if item["id"] in included],
             history=history,
             messages=bundle.messages,
+            options=options,
+            input_limit=bundle.manifest["budget"]["input_limit"],
             roleplay=conversation.mode == "roleplay",
             track_relationship=story is not None,
             story_expiry=story_expiry,
@@ -335,7 +417,7 @@ def turn_valid(factory, turn):
         )
 
 
-def finish_turn(factory, turn, status, content=""):
+def finish_turn(factory, turn, status, content="", sources=None, evidence_cost=0, web_status=None):
     with factory.begin() as session:
         lock_user(session, turn.user_id)
         current = session.get(ChatRun, turn.run_id)
@@ -351,10 +433,33 @@ def finish_turn(factory, turn, status, content=""):
         if current.created_at <= time.time() - RUN_SECONDS:
             current.status = "interrupted"
             return False
-        current.status, current.content = status, content
+        current.status = status
+        if turn.options.private:
+            # Only the empty, hidden receipt remains. No reply, profile change,
+            # summary, relationship event or re-playable copy is written.
+            return True
+        current.content = content
         if status == "completed":
             current.memory_ids = turn.memory_ids
-            if turn.roleplay:
+            if turn.options.web:
+                manifest = current.prompt_manifest
+                current.prompt_manifest = {
+                    **manifest,
+                    "web_status": web_status,
+                    "sections": [
+                        *manifest["sections"],
+                        {
+                            "name": "web",
+                            "source_count": len(sources or []),
+                            "used_tokens": evidence_cost,
+                        },
+                    ],
+                    "budget": {
+                        **manifest["budget"],
+                        "input_tokens": manifest["budget"]["input_tokens"] + evidence_cost,
+                    },
+                }
+            if turn.roleplay and not turn.options.web:
                 session.execute(
                     update(Message)
                     .where(Message.id == current.user_message_id, Message.deleted.is_(False))
@@ -365,9 +470,23 @@ def finish_turn(factory, turn, status, content=""):
                 user_id=turn.user_id,
                 role="assistant",
                 content=content,
+                origin="web_reply" if sources else "conversation",
+                context_allowed=not turn.options.web,
                 memory_allowed=False,
             )
             session.add(reply)
+            if sources:
+                session.flush()
+                session.add(
+                    WebReference(
+                        message_id=reply.id,
+                        user_id=turn.user_id,
+                        run_id=current.id,
+                        sources=sources,
+                    )
+                )
+            if turn.options.web:
+                return True
             if turn.track_relationship:
                 record_turn(session, current, turn.character_id, reply)
             # A separate conversation may have updated this character since

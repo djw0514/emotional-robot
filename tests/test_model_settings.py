@@ -7,8 +7,10 @@ import pytest
 from conftest import conversation, drain, send
 from cryptography.fernet import Fernet
 from emotional_robot.app import create_app
+from emotional_robot.cli import change_token
 from emotional_robot.config import Settings
 from emotional_robot.db import make_database
+from emotional_robot.ledger import DeletionLedger
 from emotional_robot.memory import add_memory
 from emotional_robot.migrations.manager import migrate
 from emotional_robot.model_check import check_model
@@ -22,7 +24,7 @@ from emotional_robot.models import (
     UserModelCredential,
     UserModelKeyVersion,
 )
-from emotional_robot.providers import DemoProvider
+from emotional_robot.providers import CompatibleProvider, DemoProvider
 from emotional_robot.security import issue_user, token_digest
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
@@ -114,6 +116,54 @@ def test_missing_personal_key_never_uses_global_key_or_writes_chat(key_system):
     assert response.json()["detail"] == "model_key_required"
     assert system.calls == [] and system.probes == []
     assert_no_chat_records(system.app)
+
+
+@pytest.mark.parametrize("action", ["replace", "delete", "rotate", "revoke"])
+def test_change_between_provider_lookup_and_admission_blocks_paid_search(key_system, action):
+    system = key_system
+    state = system.app.state
+    state.settings.model_base_url = "https://api.deepseek.com"
+    state.settings.model_name = "deepseek-flash"
+    state.settings.web_search_enabled = True
+    save_key(system, system.a, KEY_A)
+    cid = conversation(system.client, system.a)
+    calls = []
+
+    def forbid_request(request):
+        calls.append(request.url.path)
+        pytest.fail("Stale credentials reached the provider")
+
+    def change_during_lookup(config):
+        assert config.model_api_key.get_secret_value() == KEY_A
+        if action == "replace":
+            state.key_store.save(system.uid_a, SecretStr(KEY_NEW))
+        elif action == "delete":
+            state.key_store.delete(system.uid_a)
+        else:
+            change_token(state.factory, state.ledger, system.uid_a, revoke=action == "revoke")
+        return CompatibleProvider(config, transport=httpx.MockTransport(forbid_request))
+
+    state.provider_factory = change_during_lookup
+    response = send(system.client, system.a, cid, "帮我搜一下轮渡时刻")
+    assert response.status_code == 409 and response.json()["detail"] == "model_key_changed"
+    assert not calls
+    assert_no_chat_records(system.app)
+
+
+def test_stale_deletion_does_not_remove_a_replacement_key(key_system, monkeypatch):
+    system = key_system
+    save_key(system, system.a, KEY_A)
+    store = system.app.state.key_store
+    delete = store.delete
+
+    def replace_before_delete(user_id, **kwargs):
+        store.save(user_id, SecretStr(KEY_NEW))
+        delete(user_id, **kwargs)
+
+    monkeypatch.setattr(store, "delete", replace_before_delete)
+    response = system.client.delete("/v1/model-settings", headers=system.a)
+    assert response.status_code == 409 and response.json()["detail"] == "model_key_changed"
+    assert store.get(system.uid_a).get_secret_value() == KEY_NEW
 
 
 def test_compatible_app_starts_with_no_global_key(tmp_path):
@@ -440,8 +490,8 @@ def test_migration_from_0002_preserves_users_and_memories(tmp_path):
             memory = add_memory(session, user.id, content="需要保留的旧记忆")
             uid, mid = user.id, memory.id
         assert "user_model_credentials" not in inspect(engine).get_table_names()
-        assert migrate(engine) == "0008_story"
-        assert migrate(engine) == "0008_story"
+        assert migrate(engine) == "0009_web_references"
+        assert migrate(engine) == "0009_web_references"
         inspector = inspect(engine)
         assert inspector.get_pk_constraint("user_model_credentials")["constrained_columns"] == [
             "user_id"
@@ -566,8 +616,8 @@ def test_migration_from_0003_preserves_encrypted_credentials(tmp_path):
                 .decode()
             )
             session.add(UserModelCredential(user_id=uid, encrypted_key=encrypted))
-        assert migrate(engine) == "0008_story"
-        store = ModelKeyStore(factory, key_file)
+        assert migrate(engine) == "0009_web_references"
+        store = ModelKeyStore(factory, key_file, ledger=DeletionLedger(tmp_path / "ledger.sqlite"))
         assert store.version(uid) == 0
         assert store.get(uid).get_secret_value() == KEY_A
         with factory() as session:

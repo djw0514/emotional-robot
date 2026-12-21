@@ -21,6 +21,7 @@ from .chat_runs import RUN_SECONDS, available_conversation, prepare_turn
 from .chat_stream import ChatStreamingResponse
 from .config import Settings
 from .db import make_database
+from .deepseek_web import supports_web
 from .embeddings import make_embedder
 from .ledger import DeletionLedger, replay_deletions
 from .memory import add_memory, as_memory, bump_epoch, owned, patch_memory, request_deletion
@@ -38,6 +39,8 @@ from .models import (
     Persona,
     Task,
     User,
+    UserModelKeyVersion,
+    WebReference,
 )
 from .prompt_builder import input_limits
 from .providers import CompatibleProvider, make_provider
@@ -54,6 +57,7 @@ from .schemas import (
 from .security import seed_demo, token_digest
 from .state_engine import initial_state, normalize_state, state_label
 from .story_routes import install_story_routes
+from .turn_options import read_options
 from .worker import Worker, cancel_pending_extractions
 
 
@@ -66,7 +70,7 @@ def create_app(settings: Settings | None = None, provider=None, embedder=None):
     embedder = embedder or make_embedder(settings)
     retriever = Retriever(embedder, settings.semantic_min_score)
     ledger = DeletionLedger(settings.deletion_ledger_path)
-    key_store = ModelKeyStore(factory, settings.model_key_file)
+    key_store = ModelKeyStore(factory, settings.model_key_file, ledger=ledger)
 
     def provider_for_user(user_id):
         if provider is not None:
@@ -116,19 +120,31 @@ def create_app(settings: Settings | None = None, provider=None, embedder=None):
     async def redact_key_validation(request: Request, exc: RequestValidationError):
         if request.url.path == "/v1/model-settings":
             return JSONResponse(status_code=422, content={"detail": "model_key_invalid"})
+        if request.method == "POST" and request.url.path.endswith("/messages"):
+            # FastAPI's default validation payload can echo the submitted text.
+            return JSONResponse(status_code=422, content={"detail": "消息格式或长度不符合要求"})
         return await request_validation_exception_handler(request, exc)
 
-    def authenticate(credentials: HTTPAuthorizationCredentials | None = Depends(bearer)) -> str:
+    def authenticate_with_version(
+        credentials: HTTPAuthorizationCredentials | None = Depends(bearer),
+    ) -> tuple[str, int]:
         if credentials is None or credentials.scheme.lower() != "bearer":
             raise HTTPException(401, "需要登录凭据", headers={"WWW-Authenticate": "Bearer"})
         with factory.begin() as session:
-            user = session.scalar(
-                select(User).where(User.token_hash == token_digest(credentials.credentials))
-            )
-            if not user or (user.is_demo and user.token_hash != active_demo_hash):
+            # Read both values in one snapshot. Rotation can invalidate a request
+            # even before the provider is resolved or the account lock is taken.
+            row = session.execute(
+                select(User, UserModelKeyVersion.version)
+                .outerjoin(UserModelKeyVersion, UserModelKeyVersion.user_id == User.id)
+                .where(User.token_hash == token_digest(credentials.credentials))
+            ).one_or_none()
+            if not row or (row.User.is_demo and row.User.token_hash != active_demo_hash):
                 raise HTTPException(401, "登录凭据无效", headers={"WWW-Authenticate": "Bearer"})
-            ensure_user_characters(session, user.id)
-            return user.id
+            ensure_user_characters(session, row.User.id)
+            return row.User.id, row.version or 0
+
+    async def authenticate(identity=Depends(authenticate_with_version)) -> str:
+        return identity[0]
 
     install_character_routes(app, factory, authenticate)
     install_story_routes(app, factory, authenticate, ledger)
@@ -175,9 +191,11 @@ def create_app(settings: Settings | None = None, provider=None, embedder=None):
         return model_settings_view(request, user_id)
 
     @app.put("/v1/model-settings")
-    async def save_model_key(request: Request, body: ModelKeyInput, user_id=Depends(authenticate)):
+    async def save_model_key(
+        request: Request, body: ModelKeyInput, identity=Depends(authenticate_with_version)
+    ):
+        user_id, expected_version = identity
         require_key_management(request, user_id)
-        expected_version = key_store.version(user_id)
         result = await app.state.model_key_probe(
             settings.model_copy(update={"model_api_key": body.api_key})
         )
@@ -196,9 +214,15 @@ def create_app(settings: Settings | None = None, provider=None, embedder=None):
         return model_settings_view(request, user_id)
 
     @app.delete("/v1/model-settings")
-    def delete_model_key(request: Request, user_id=Depends(authenticate)):
+    def delete_model_key(request: Request, identity=Depends(authenticate_with_version)):
+        user_id, expected_version = identity
         require_key_management(request, user_id)
-        key_store.delete(user_id)
+        try:
+            key_store.delete(user_id, expected_version=expected_version)
+        except KeyVersionConflict:
+            raise HTTPException(409, "model_key_changed") from None
+        except (KeyStoreError, OSError):
+            raise HTTPException(503, "model_key_storage_unavailable") from None
         return model_settings_view(request, user_id)
 
     @app.get("/healthz")
@@ -219,6 +243,10 @@ def create_app(settings: Settings | None = None, provider=None, embedder=None):
                 "name": user.name,
                 "memory_enabled": user.memory_enabled,
                 "chat_tools_version": 1,
+                "web_search_enabled": settings.provider == "compatible"
+                and not user.is_demo
+                and supports_web(settings),
+                "private_turn_enabled": True,
                 "provider": settings.provider,
             }
 
@@ -490,8 +518,22 @@ def create_app(settings: Settings | None = None, provider=None, embedder=None):
                 stmt = stmt.where(
                     tuple_(Message.created_at, Message.id) < (anchor.created_at, anchor.id)
                 )
-            rows = session.scalars(
-                stmt.order_by(Message.created_at.desc(), Message.id.desc()).limit(200)
+            rows = list(
+                session.scalars(
+                    stmt.order_by(Message.created_at.desc(), Message.id.desc()).limit(200)
+                )
+            )
+            ids = [m.id for m in rows if m.origin == "web_reply" and m.content]
+            references = (
+                dict(
+                    session.execute(
+                        select(WebReference.message_id, WebReference.sources).where(
+                            WebReference.user_id == user_id, WebReference.message_id.in_(ids)
+                        )
+                    ).all()
+                )
+                if ids
+                else {}
             )
             return [
                 {
@@ -500,9 +542,10 @@ def create_app(settings: Settings | None = None, provider=None, embedder=None):
                     "content": m.content or "[内容已清除]",
                     "created_at": m.created_at,
                     "origin": m.origin,
+                    **({"sources": references[m.id]} if m.id in references else {}),
                     **({"reply_completed": True} if m.id == completed_id and m.content else {}),
                 }
-                for m in reversed(list(rows))
+                for m in reversed(rows)
             ]
 
     @app.post("/v1/memories", status_code=201)
@@ -669,9 +712,27 @@ def create_app(settings: Settings | None = None, provider=None, embedder=None):
             return {"id": task.id, "status": task.status}
 
     @app.post("/v1/conversations/{conversation_id}/messages")
-    def chat(conversation_id: str, body: MessageInput, user_id=Depends(authenticate)):
+    def chat(conversation_id: str, body: MessageInput, identity=Depends(authenticate_with_version)):
+        user_id, expected_version = identity
+        options = read_options(body)
+        if options.web and (settings.provider != "compatible" or not supports_web(settings)):
+            raise HTTPException(409, "web_disabled")
         user_provider = provider_for_user(user_id)
-        turn = prepare_turn(factory, settings, retriever, user_id, conversation_id, body)
+        if options.web and (
+            not isinstance(user_provider, CompatibleProvider)
+            or not supports_web(user_provider.settings)
+        ):
+            raise HTTPException(409, "web_disabled")
+        turn = prepare_turn(
+            factory,
+            settings,
+            retriever,
+            user_id,
+            conversation_id,
+            body,
+            options,
+            expected_credential_version=expected_version,
+        )
         return ChatStreamingResponse(factory, turn, user_provider)
 
     return app

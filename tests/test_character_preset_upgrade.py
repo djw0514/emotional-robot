@@ -190,7 +190,7 @@ def test_v5_upgrade_adds_presets_and_preserves_edited_reigen_default_and_user_da
     engine, factory = make_database(f"sqlite:///{tmp_path / 'v5.db'}", initialize=False)
     try:
         uid, chosen_id, reigen_id, cid, mid = make_v5_user(engine, factory)
-        assert migrate(engine) == "0008_story"
+        assert migrate(engine) == "0009_web_references"
         with factory.begin() as session:
             assert session.get(CharacterPresetReceipt, (uid, "reigen")) is not None
             assert session.get(CharacterPresetReceipt, (uid, "isla")) is None

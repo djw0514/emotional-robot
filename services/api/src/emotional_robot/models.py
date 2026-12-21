@@ -161,6 +161,18 @@ class ChatRun(Base):
     created_at: Mapped[float] = mapped_column(Float, default=time.time)
 
 
+class WebReference(Base):
+    """Public display metadata only. Search excerpts never enter this table."""
+
+    __tablename__ = "web_references"
+    message_id: Mapped[str] = mapped_column(
+        ForeignKey("messages.id", ondelete="CASCADE"), primary_key=True
+    )
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    run_id: Mapped[str] = mapped_column(ForeignKey("chat_runs.id", ondelete="CASCADE"), unique=True)
+    sources: Mapped[list] = mapped_column(JSON)
+
+
 class MemoryEmbedding(Base):
     __tablename__ = "memory_embeddings"
     __table_args__ = (UniqueConstraint("memory_id", "model_id"),)

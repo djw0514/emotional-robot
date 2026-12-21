@@ -7,7 +7,7 @@ $projectRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $serviceSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
 $broadSids = @('S-1-5-11', 'S-1-5-32-545') # Authenticated Users and builtin Users.
 $report = @()
-foreach ($relative in @('data\private', '.env')) {
+foreach ($relative in @('data\private', 'data\secrets', '.env')) {
     $target = [System.IO.Path]::GetFullPath((Join-Path $projectRoot $relative))
     if (-not $target.StartsWith($projectRoot + '\', [StringComparison]::OrdinalIgnoreCase)) {
         throw 'Refusing an ACL change outside the workspace.'

@@ -77,13 +77,80 @@ function setup(response = { responseCode: 200, result: '{}' }) {
     './SseParser': parser,
   });
   const client = new ApiClient();
-  client.baseUrl = 'http://192.168.1.10:8000';
+  client.baseUrl = 'https://robot.example.org';
   client.token = 'test-connection-token';
   return { client, requests, ApiError };
 }
 
 const completed = 'event: completed\ndata: {}\n\n';
 const token = text => `event: token\ndata: ${JSON.stringify({ text })}\n\n`;
+
+test('ordinary chat keeps the legacy body, and special modes require explicit consent', async () => {
+  const { client, requests } = setup();
+  const common = { content: '关键词', client_id: 'key' };
+  for (const [mode, expected] of [
+    ['off', { ...common, remember: true }],
+    ['auto', { ...common, remember: false, web_mode: 'auto' }],
+    ['search', { ...common, remember: false, web_mode: 'search' }],
+    ['private', { ...common, remember: false, private_turn: true }],
+  ]) {
+    const chat = client.chat('chat', common.content, common.client_id, () => {}, mode);
+    const request = requests.at(-1);
+    assert.deepEqual(JSON.parse(request.options.extraData), expected);
+    request.resolveStatus(200);
+    request.text(completed);
+    request.emit('dataEnd');
+    await chat;
+  }
+  await assert.rejects(client.chat('chat', common.content, common.client_id, () => {}, 'bad-mode'), /发送模式/);
+  assert.equal(requests.length, 4);
+});
+
+test('ordinary chat makes opt-out explicit on servers that infer web intent', async () => {
+  const { client, requests } = setup();
+  const chat = client.chat('chat', '帮我搜索天气', 'chat-only', () => {}, 'off', true);
+  const request = requests[0];
+  assert.deepEqual(JSON.parse(request.options.extraData), {
+    content: '帮我搜索天气', client_id: 'chat-only', remember: true, web_mode: 'off',
+  });
+  request.resolveStatus(200);
+  request.text(completed);
+  request.emit('dataEnd');
+  await chat;
+});
+
+test('status and completed citations survive fragmented web events', async () => {
+  const { client, requests } = setup();
+  const sources = [{ title: '公共预报', url: 'https://example.org/weather' }];
+  const events = [];
+  const chat = client.chat('chat', '天气', 'web-1', (event, payload) => events.push([event, payload]), 'search');
+  const request = requests[0];
+  request.resolveStatus(200);
+  const stream = 'event: web\ndata: {"status":"searching"}\n\n' + token('晴天') +
+    'event: completed\ndata: ' + JSON.stringify({ sources }) + '\n\n';
+  for (const byte of new TextEncoder().encode(stream)) {
+    request.emit('dataReceive', Uint8Array.of(byte).buffer);
+  }
+  request.emit('dataEnd');
+  await chat;
+  assert.deepEqual(events, [['web', { status: 'searching' }], ['token', { text: '晴天' }], ['completed', { sources }]]);
+});
+
+test('a connection never dispatches a token over plaintext LAN or an ambiguous address', async () => {
+  const { client, requests } = setup();
+  for (const url of ['http://192.168.1.10:8000', 'http://10.0.0.5', 'http://localhost.other',
+    'http://127.0.0.1@evil', 'https://x@example.org', 'https://example.org/?token=x']) {
+    client.baseUrl = url;
+    await assert.rejects(client.request('/v1/me'), /HTTPS/);
+    await assert.rejects(client.chat('chat', 'body', 'id', () => {}), /HTTPS/);
+  }
+  assert.equal(requests.length, 0);
+  for (const url of ['http://127.0.0.1:8000', 'http://localhost:8000', 'https://example.org/robot']) {
+    client.baseUrl = url;
+    await client.request('/v1/me');
+  }
+  assert.equal(requests.length, 3);
+});
 
 test('HTTP status arriving first keeps receiving split Chinese tokens until dataEnd', async () => {
   const { client, requests } = setup();

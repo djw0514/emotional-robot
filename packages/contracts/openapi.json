@@ -3049,6 +3049,21 @@
             "type": "boolean",
             "title": "Remember",
             "default": true
+          },
+          "web_mode": {
+            "type": "string",
+            "enum": [
+              "off",
+              "auto",
+              "search"
+            ],
+            "title": "Web Mode",
+            "default": "off"
+          },
+          "private_turn": {
+            "type": "boolean",
+            "title": "Private Turn",
+            "default": false
           }
         },
         "additionalProperties": false,

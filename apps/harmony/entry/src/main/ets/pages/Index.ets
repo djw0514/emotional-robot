@@ -2,15 +2,16 @@ import { http } from '@kit.NetworkKit';
 import { util } from '@kit.ArkTS';
 import { ApplicationStateChangeCallback, common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
-import { ApiClient, ApiError } from '../services/ApiClient';
+import { ApiClient, ApiError, trustedServiceAddress } from '../services/ApiClient';
 import { ConversationTurns, TurnHistory } from '../services/ConversationTurns';
+import { detectSearch } from '../services/SearchIntent';
 import { Colors, IconButton, PersonMark, SectionTitle, FieldLabel, primaryAction, secondaryAction, dangerAction,
   inputStyle, areaStyle } from '../components/Appearance';
 import { CompanionManager, previousRolePanel } from '../components/CompanionManager';
 import { StoryManager } from '../components/StoryManager';
 import { CharacterInfo, CharacterStateInfo, ChatMessage, ContextEntry, ContextManifest, ContextOmission, ContextSection,
   ConversationInfo, DeletionJob, DeletionPreview, InputLimits, MemoryDetail, MemoryEvidence,
-  MemoryItem, MemoryList, MemoryVersion, ModelSettingsResult, SettingsResult, StreamPayload, UserInfo } from '../models/Types';
+  MemoryItem, MemoryList, MemoryVersion, ModelSettingsResult, SettingsResult, StreamPayload, UserInfo, WebSource } from '../models/Types';
 
 enum Page { Chat, Memories, Characters, Settings }
 
@@ -26,6 +27,7 @@ struct Index {
   @State private busy: boolean = false;
   @State private working: boolean = false;
   @State private memoryEnabled: boolean = true;
+  @State private memorySaving: boolean = false;
   @State private modeLabel: string = '';
   @State @Watch('noticeChanged') private notice: string = '';
   @State private noticeError: boolean = false;
@@ -40,6 +42,13 @@ struct Index {
   @State private memoryError: string = '';
   @State private hasMoreMemories: boolean = false;
   @State private hasMoreConversations: boolean = false;
+  @State private historyLoading: boolean = false;
+  @State private openingChat: string = '';
+  private historyLoad: number = 0;
+  private messageLoad: number = 0;
+  private openingRevision: number = 0;
+  private previousTab: number = Page.Chat;
+  private firstChats: Map<string, Promise<ConversationInfo>> = new Map<string, Promise<ConversationInfo>>();
   @State private hasOlderMessages: boolean = false;
   @State private earlierLoading: boolean = false;
   @State private addingMemory: boolean = false;
@@ -73,10 +82,18 @@ struct Index {
   @State private contextStale: boolean = false;
   @State private contextBudget: string = '';
   @State private chatToolsVersion: number = 0;
+  @State private webEnabled: boolean = false;
+  @State private privateEnabled: boolean = false;
+  @State private sendMode: string = 'off';
+  @State private chatOnly: boolean = false;
+  @State private pendingMode: string = 'off';
+  @State private webStatus: string = '';
+  @State private expandedSources: string = '';
   @State private messageLimit: number = -1;
   @State private sceneLimit: number = -1;
   @State private contextOmissions: string = '';
   @State private contextStoryCount: number = 0;
+  @State private contextWeb: string = '';
   private limitsLoad: number = 0;
   @State private contextEntries: ContextEntry[] = [];
   @State private contextMemoryCount: number = 0;
@@ -90,6 +107,7 @@ struct Index {
   private noticeTimer: number = 0;
   private originalMemory: string = '';
   private generation: number = 0;
+  private chatVisit: number = 0;
   private connectionRevision: number = 0;
   private memoryLoad: number = 0;
   private memoryOffset: number = 0;
@@ -100,7 +118,7 @@ struct Index {
   private pendingClientId: string = '';
   private pendingConversationId: string = '';
   private appContext: common.ApplicationContext | undefined = undefined;
-  private foreground: boolean = true;
+  @State private foreground: boolean = true;
   private appState: ApplicationStateChangeCallback = {
     onApplicationForeground: (): void => {
       this.foreground = true;
@@ -108,8 +126,11 @@ struct Index {
     },
     onApplicationBackground: (): void => {
       this.foreground = false;
+      this.chatVisit++;
+      this.connectionToken = '';
       this.modelApiKey = '';
       if (this.busy) { this.suspendReply(); }
+      this.forgetPrivate();
     }
   };
 
@@ -123,16 +144,20 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    this.cancelOpening();
     if (this.noticeTimer) { clearTimeout(this.noticeTimer); }
     if (this.scrollTimer) { clearTimeout(this.scrollTimer); }
+    this.connectionToken = '';
     this.modelApiKey = '';
+    this.forgetPrivate();
     this.turns = new ConversationTurns();
     this.clearPending();
-    this.input = '';
+    this.changeDraft('');
     this.generation++;
     this.connectionRevision++;
     this.api.cancel();
     this.busy = false;
+    this.memorySaving = false;
     if (this.appContext) {
       try { this.appContext.off('applicationStateChange', this.appState); }
       catch (error) { this.error(error as Error); }
@@ -145,7 +170,9 @@ struct Index {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
       const store = await preferences.getPreferences(context, { name: 'connection' });
       const saved = await store.get('endpoint', '') as string;
-      if (!this.endpoint && this.validServiceAddress(saved)) { this.endpoint = saved; }
+      if (!this.endpoint && !this.connectionToken && !this.working && this.validServiceAddress(saved)) {
+        this.endpoint = saved;
+      }
     } catch (_) {
       // Preferences are optional. Keep manual sign-in available on first run.
       if (!this.endpoint && !this.working && !this.notice) { this.notice = '未能读取上次的服务地址，请手动填写'; }
@@ -184,12 +211,18 @@ struct Index {
   }
 
   private openChatPanel(panel: string): void {
+    if (panel !== 'history') { this.stopHistoryLoad(); }
+    if (panel) { this.removeTransientMessages(); }
     this.chatPanel = panel;
     this.notice = '';
     if (!panel) { this.scrollToLatest(); }
   }
 
   onBackPress(): boolean {
+    if (this.openingChat) {
+      this.cancelOpening(true);
+      return true;
+    }
     if (this.tab === Page.Chat && this.chatPanel) {
       if (!this.working) { this.openChatPanel(this.chatPanel === 'story' ? 'tools' : ''); }
       return true;
@@ -228,6 +261,8 @@ struct Index {
   }
 
   private clearPending(): void {
+    this.pendingMode = 'off';
+    this.webStatus = '';
     this.pendingClientId = '';
     this.pendingConversationId = '';
     this.pendingText = '';
@@ -247,8 +282,9 @@ struct Index {
   private parkDraft(): void {
     const pending: string = this.pendingId();
     this.turns.park(this.conversationId, {
-      characterId: this.characterId, draft: this.input, clientId: pending,
-      text: pending ? this.pendingText : '', status: pending ? this.retryStatus : ''
+      characterId: this.characterId, draft: this.privateDraft() ? '' : this.input, clientId: pending,
+      text: pending ? this.pendingText : '', status: pending ? this.retryStatus : '',
+      pendingMode: pending ? this.pendingMode : 'off', chatOnly: this.chatOnly && !this.privateDraft()
     });
   }
 
@@ -280,12 +316,18 @@ struct Index {
   }
 
   private clearTurn(): void {
+    this.stopHistoryLoad();
+    this.messageLoad++;
+    this.forgetPrivate();
+    this.sendMode = 'off';
+    this.expandedSources = '';
     this.chatPanel = '';
     this.contextEntries = [];
     this.contextStale = false;
     this.contextBudget = '';
     this.contextOmissions = '';
     this.contextStoryCount = 0;
+    this.contextWeb = '';
     this.contextMemoryCount = 0;
     this.contextCharacterRevision = 0;
     this.replyPreview = '';
@@ -324,7 +366,9 @@ struct Index {
     const draft = this.turns.take(info.id);
     if (draft && draft.characterId === this.characterId) {
       this.input = draft.draft;
+      this.chatOnly = draft.chatOnly;
       if (draft.clientId) {
+        this.pendingMode = draft.pendingMode;
         this.pendingConversationId = info.id;
         this.pendingClientId = draft.clientId;
         this.pendingText = draft.text;
@@ -338,25 +382,63 @@ struct Index {
     return '/v1/conversations?character_id=' + encodeURIComponent(id);
   }
 
-  private async loadCharacter(cards: CharacterInfo[], id: string, revision: number): Promise<void> {
+  // Keep the active conversation intact until all reads have succeeded.
+  // The loading view covers it immediately, and back/navigation invalidates the reads.
+  private beginOpening(label: string): number {
+    this.stopHistoryLoad();
+    this.messageLoad++;
+    this.previousTab = this.tab;
+    this.notice = '';
+    this.working = true;
+    this.openingChat = label;
+    this.tab = Page.Chat;
+    return ++this.openingRevision;
+  }
+
+  private cancelOpening(back: boolean = false): void {
+    if (!this.openingChat) { return; }
+    this.openingRevision++;
+    this.openingChat = '';
+    this.working = false;
+    if (back) { this.tab = this.previousTab; }
+  }
+
+  // Back cancels the UI transition, but a POST may already be in flight.
+  // Reuse it if the same character is opened again before it completes.
+  private async firstConversation(id: string): Promise<ConversationInfo> {
+    const existing = this.firstChats.get(id);
+    if (existing) { return existing; }
+    const creating = this.api.request<ConversationInfo>('/v1/conversations', http.RequestMethod.POST,
+      JSON.stringify({ character_id: id }));
+    this.firstChats.set(id, creating);
+    try { return await creating; }
+    finally { if (this.firstChats.get(id) === creating) { this.firstChats.delete(id); } }
+  }
+
+  private async loadCharacter(cards: CharacterInfo[], id: string, revision: number,
+    initialHistory?: ConversationInfo[]): Promise<void> {
     const card = cards.find((item: CharacterInfo) => item.id === id);
     if (!card) { throw new Error('角色已不存在，请刷新角色列表'); }
-    let history = await this.api.request<ConversationInfo[]>(this.conversationPath(id));
-    if (revision !== this.connectionRevision) { return; }
+    const opening: number = this.openingRevision;
+    const current = (): boolean => revision === this.connectionRevision && opening === this.openingRevision;
+    let history = initialHistory || await this.api.request<ConversationInfo[]>(this.conversationPath(id));
+    if (!current()) { return; }
     if (!history.length && !card.archived) {
-      const created = await this.api.request<ConversationInfo>('/v1/conversations', http.RequestMethod.POST,
-        JSON.stringify({ character_id: id }));
-      if (revision !== this.connectionRevision) { return; }
+      const created = await this.firstConversation(id);
+      if (!current()) { return; }
       history = [created];
+    }
+    if (history.length && history[0].character_id && history[0].character_id !== id) {
+      throw new Error('角色与会话不匹配，请刷新后重试');
     }
     const messages: TurnHistory = history.length ? await this.readTurn(history[0].id) :
       { rows: [], clientId: '', status: 'unknown' };
-    if (revision !== this.connectionRevision) { return; }
+    if (!current()) { return; }
     // Switch role and chat together. The memory panel can load independently.
     this.generation++;
     this.parkDraft();
     this.clearRoleContext();
-    this.input = '';
+    this.changeDraft('');
     this.conversationId = '';
     this.characters = cards;
     this.characterId = card.id;
@@ -378,17 +460,24 @@ struct Index {
       this.tab = Page.Chat;
       return;
     }
-    this.working = true;
+    const card = this.characters.find((item: CharacterInfo) => item.id === id);
+    const opening: number = this.beginOpening(card ? '正在切换到' + card.name : '正在切换角色');
     const revision: number = this.connectionRevision;
     try {
-      const cards = await this.api.request<CharacterInfo[]>('/v1/characters');
-      if (revision !== this.connectionRevision) { return; }
-      await this.loadCharacter(cards, id, revision);
-      if (revision !== this.connectionRevision) { return; }
-      this.tab = Page.Chat;
+      const data: [CharacterInfo[], ConversationInfo[]] = await Promise.all([
+        this.api.request<CharacterInfo[]>('/v1/characters'),
+        this.api.request<ConversationInfo[]>(this.conversationPath(id))
+      ]);
+      if (opening !== this.openingRevision || revision !== this.connectionRevision) { return; }
+      await this.loadCharacter(data[0], id, revision, data[1]);
+      if (opening !== this.openingRevision || revision !== this.connectionRevision) { return; }
       this.notice = this.characterArchived ? '该角色已归档，可以查看和清理历史' : '';
-    } catch (error) { this.error(error as Error); }
-    finally { this.working = false; }
+    } catch (error) {
+      if (opening === this.openingRevision) {
+        this.cancelOpening(true);
+        this.error(error as Error);
+      }
+    } finally { if (opening === this.openingRevision) { this.cancelOpening(); } }
   }
 
   private async characterSettingsChanged(): Promise<void> {
@@ -399,7 +488,7 @@ struct Index {
     this.turns.removeMissingCharacters(cards.map((item: CharacterInfo) => item.id));
     if (!current) {
       this.clearPending();
-      this.input = '';
+      this.changeDraft('');
       const replacement = cards.find((item: CharacterInfo) => item.is_default && !item.archived) ||
         cards.find((item: CharacterInfo) => !item.archived);
       if (replacement) { await this.loadCharacter(cards, replacement.id, revision); }
@@ -415,7 +504,12 @@ struct Index {
   }
 
   private resetAccount(): void {
+    this.cancelOpening();
+    this.firstChats.clear();
     this.working = false;
+    this.busy = false;
+    this.webEnabled = false;
+    this.privateEnabled = false;
     this.chatToolsVersion = 0;
     this.limitsLoad++;
     this.messageLimit = -1;
@@ -428,10 +522,11 @@ struct Index {
     this.connected = false;
     this.accountName = '';
     this.memoryEnabled = true;
+    this.memorySaving = false;
     this.messages = [];
     this.conversations = [];
     this.conversationId = '';
-    this.input = '';
+    this.changeDraft('');
     this.clearModelSettings();
     this.clearRoleContext();
     this.characters = [];
@@ -466,14 +561,18 @@ struct Index {
   }
 
   private validServiceAddress(address: string): boolean {
-    // Only the base URL is persisted and shown on the account page. Never
-    // store a pasted URL's credentials, query parameters or fragment.
-    return /^https?:\/\/[^\s/?#@\\]+(\/[^\s?#\\]*)?$/.test(address);
+    return trustedServiceAddress(address);
+  }
+
+  private changeEndpoint(address: string): void {
+    if (address !== this.endpoint) {
+      this.connectionToken = '';
+      this.endpoint = address;
+    }
   }
 
   private secureModelConnection(): boolean {
-    return (this.api.baseUrl.startsWith('https://') && this.validServiceAddress(this.api.baseUrl)) ||
-      /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(this.api.baseUrl);
+    return this.validServiceAddress(this.api.baseUrl);
   }
 
   private async saveModelKey(): Promise<void> {
@@ -517,7 +616,7 @@ struct Index {
     try {
       const result = await this.getUIContext().getPromptAction().showDialog({
         title: '移除你的 API Key？',
-        message: '移除后需要重新配置才能进行真实对话，已有对话和记忆会保留。',
+        message: '移除后需要重新配置才能进行真实对话，已有对话和记忆会保留。若密钥可能已泄露，请同时在模型服务商处撤销。',
         buttons: [{ text: '取消', color: '#50685E' }, { text: '移除', color: '#AE534D' }]
       });
       if (result.index !== 1 || revision !== this.connectionRevision) { return; }
@@ -539,20 +638,19 @@ struct Index {
     try {
       const endpoint: string = this.endpoint.trim().replace(/\/+$/, '');
       if (!this.validServiceAddress(endpoint)) {
-        throw new Error('请填写以 https:// 或 http:// 开头的服务地址，去掉账号、密码和查询参数');
+        throw new Error('服务地址请使用 HTTPS，去掉账号、密码和查询参数。仅 USB 本地连接可使用 HTTP');
       }
       if (!this.connectionToken.trim()) { throw new Error('请填写连接口令'); }
-      if (endpoint.startsWith('http://') &&
-        !/^http:\/\/(127\.0\.0\.1|localhost|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)(:\d+)?$/.test(endpoint)) {
-        throw new Error('公网服务请使用 HTTPS 地址');
-      }
       this.api.baseUrl = endpoint;
       this.api.token = this.connectionToken.trim();
+      this.connectionToken = '';
       const info = await this.api.request<UserInfo>('/v1/me');
       if (revision !== this.connectionRevision) { return; }
       this.accountName = info.name;
       this.memoryEnabled = info.memory_enabled;
       this.chatToolsVersion = info.chat_tools_version || 0;
+      this.webEnabled = info.web_search_enabled === true;
+      this.privateEnabled = info.private_turn_enabled === true;
       this.modeLabel = info.provider === 'demo' ? '演示模式' : 'DeepSeek 对话';
       await this.refreshModelSettings();
       if (revision !== this.connectionRevision) { return; }
@@ -564,7 +662,6 @@ struct Index {
       await this.loadCharacter(cards, defaultCard.id, revision);
       if (revision !== this.connectionRevision) { return; }
       this.endpoint = endpoint;
-      this.connectionToken = '';
       const needsKey: boolean = this.modelProvider === 'compatible' && !this.modelConfigured;
       this.notice = needsKey ? '已连接，请在下方配置你自己的 DeepSeek API Key' : '';
       this.tab = needsKey ? Page.Settings : Page.Chat;
@@ -589,11 +686,14 @@ struct Index {
 
   private async refreshMessages(): Promise<void> {
     if (this.conversationId) {
+      this.removeTransientMessages();
+      const load: number = ++this.messageLoad;
       const revision: number = this.connectionRevision;
       const generation: number = this.generation;
       const id: string = this.conversationId;
       const history = await this.readTurn(id);
-      if (revision === this.connectionRevision && generation === this.generation && id === this.conversationId) {
+      if (load === this.messageLoad && revision === this.connectionRevision &&
+        generation === this.generation && id === this.conversationId) {
         this.acceptHistory(history);
         this.scrollToLatest();
       }
@@ -647,17 +747,26 @@ struct Index {
     }
   }
 
+  private stopHistoryLoad(): void {
+    this.historyLoad++;
+    this.historyLoading = false;
+  }
+
   private async showHistory(append: boolean = false): Promise<void> {
     if (!this.connected || this.busy || this.working ||
-      (append && (!this.hasMoreConversations || !this.conversations.length))) { return; }
+      (append && (this.historyLoading || !this.hasMoreConversations || !this.conversations.length))) { return; }
     if (!append) { this.openChatPanel('history'); }
-    this.working = true;
+    this.historyLoading = true;
+    const load: number = ++this.historyLoad;
     const revision: number = this.connectionRevision;
+    const generation: number = this.generation;
     const character: string = this.characterId;
+    const current = (): boolean => load === this.historyLoad && this.chatPanel === 'history' &&
+      revision === this.connectionRevision && generation === this.generation && character === this.characterId;
     const cursor: string = append ? '&before_id=' + encodeURIComponent(this.conversations[this.conversations.length - 1].id) : '';
     try {
       const rows = await this.api.request<ConversationInfo[]>(this.conversationPath(character) + cursor);
-      if (revision !== this.connectionRevision || character !== this.characterId) { return; }
+      if (!current()) { return; }
       const seen = new Set<string>(this.conversations.map((row: ConversationInfo) => row.id));
       // Older servers can ignore the cursor and return the newest page again.
       if (append && rows.some((row: ConversationInfo) => seen.has(row.id))) {
@@ -668,8 +777,8 @@ struct Index {
       this.conversations = append ? this.conversations.concat(rows) : rows;
       this.hasMoreConversations = rows.length >= 100;
     } catch (error) {
-      if (revision === this.connectionRevision && character === this.characterId) { this.error(error as Error); }
-    } finally { if (revision === this.connectionRevision) { this.working = false; } }
+      if (current()) { this.error(error as Error); }
+    } finally { if (load === this.historyLoad) { this.historyLoading = false; } }
   }
 
   private async loadEarlierMessages(): Promise<void> {
@@ -714,13 +823,15 @@ struct Index {
 
   private async openConversation(id: string): Promise<void> {
     if (!this.connected || this.busy || this.working) { return; }
-    this.working = true;
+    const opening: number = this.beginOpening('正在打开会话');
     const revision: number = this.connectionRevision;
     try {
-      const info = await this.api.request<ConversationInfo>('/v1/conversations/' + id);
-      if (revision !== this.connectionRevision) { return; }
-      const history = await this.readTurn(id);
-      if (revision !== this.connectionRevision) { return; }
+      const data: [ConversationInfo, TurnHistory] = await Promise.all([
+        this.api.request<ConversationInfo>('/v1/conversations/' + encodeURIComponent(id)), this.readTurn(id)
+      ]);
+      if (opening !== this.openingRevision || revision !== this.connectionRevision) { return; }
+      const info = data[0];
+      if (info.id !== id) { throw new Error('会话已变化，请刷新后重试'); }
       this.generation++;
       this.parkDraft();
       if (info.character_id && info.character_id !== this.characterId) {
@@ -730,14 +841,18 @@ struct Index {
         this.memoryLoad++;
         this.clearTurn();
       }
-      this.input = '';
+      this.changeDraft('');
       this.applyConversation(info);
       this.notice = '';
-      this.acceptHistory(history);
+      this.acceptHistory(data[1]);
       this.refreshMemories();
       this.scrollToLatest(true);
-    } catch (error) { this.error(error as Error); }
-    finally { this.working = false; }
+    } catch (error) {
+      if (opening === this.openingRevision) {
+        this.cancelOpening(true);
+        this.error(error as Error);
+      }
+    } finally { if (opening === this.openingRevision) { this.cancelOpening(); } }
   }
 
   private async createConversation(): Promise<void> {
@@ -751,7 +866,7 @@ struct Index {
       this.generation++;
       if (this.conversationId) {
         this.parkDraft();
-        this.input = '';
+        this.changeDraft('');
       }
       this.clearTurn();
       this.applyConversation(created);
@@ -767,16 +882,23 @@ struct Index {
 
   private async recoverConversation(preserveEdits: boolean = false): Promise<void> {
     if (!this.connected || this.busy || this.working || !this.foreground) { return; }
-    this.working = true;
+    // Passive refreshes must not disable the controls after a reply or resume.
+    const revision: number = this.connectionRevision;
+    const generation: number = this.generation;
+    const refresh = this.refreshMessages();
+    const load: number = this.messageLoad;
+    const current = (): boolean => revision === this.connectionRevision && generation === this.generation &&
+      load === this.messageLoad && !this.busy && !this.working && this.foreground;
     try {
       this.refreshMemories();
-      await this.refreshMessages();
-      if (this.detailId && (!preserveEdits || this.detailContent === this.originalMemory)) {
+      await refresh;
+      if (current() && this.detailId && !this.detailLoading &&
+        (!preserveEdits || this.detailContent === this.originalMemory)) {
         const selection = this.selectMemory(this.detailId);
         // A background refresh of an open detail must not block the next chat turn.
         if (!preserveEdits) { await selection; }
       }
-    } catch (error) { this.error(error as Error); } finally { this.working = false; }
+    } catch (error) { if (current()) { this.error(error as Error); } }
   }
 
   private cancelPreview(): void {
@@ -784,11 +906,16 @@ struct Index {
     this.api.cancel();
     this.busy = false;
     this.replyPreview = '';
+    this.webStatus = '';
     // Partial tokens are previews, not saved replies.
     this.messages = this.messages.filter((item: ChatMessage) => !item.id.startsWith('draft-'));
   }
 
   private suspendReply(): void {
+    if (this.pendingMode === 'private') {
+      this.stopReply('无痕对话已中断，本机预览已清除', false);
+      return;
+    }
     this.cancelPreview();
     // The server may have committed even if the last SSE event was lost.
     // Keep the exact request separate from any text being edited.
@@ -800,7 +927,7 @@ struct Index {
   private stopReply(message: string = '已停止回复', synchronize: boolean = true): void {
     if (!this.busy) { return; }
     this.cancelPreview();
-    if (!this.input.trim()) { this.input = this.pendingText; }
+    this.restorePendingDraft();
     this.clearPending();
     this.notice = message;
     if (synchronize) { this.recoverConversation(true); }
@@ -816,7 +943,182 @@ struct Index {
     return 'message-' + Date.now() + '-' + this.generation + '-' + Math.random().toString(36).slice(2);
   }
 
+  private commandMode(text: string): string {
+    // A mistyped command must not fall through to a persisted message.
+    if (/^[\/／]无痕/.test(text)) { return 'private'; }
+    if (/^[\/／]搜/.test(text)) { return 'search'; }
+    return '';
+  }
+
+  private privateDraft(): boolean {
+    const text = this.input.trim();
+    return this.sendMode === 'private' || this.commandMode(text) === 'private' ||
+      (this.commandMode(text) === 'search' && /[\/／]无痕/.test(text));
+  }
+
+  private draftMode(): string {
+    const text = this.input.trim();
+    if (this.privateDraft()) { return 'private'; }
+    if (this.commandMode(text) === 'search') { return 'search'; }
+    if (this.chatOnly) { return 'off'; }
+    if (!this.webEnabled || this.sendMode === 'search') { return this.sendMode; }
+    const intent = detectSearch(text);
+    if (intent.query) { return 'search'; }
+    return intent.blockAuto ? 'off' : this.sendMode;
+  }
+
+  private searchWords(text: string): string {
+    if (this.commandMode(text) === 'search') { return text.replace(/^[\/／]搜\s*/, ''); }
+    return detectSearch(text).query || text;
+  }
+
+  private showSearchPreview(): boolean {
+    const text = this.input.trim();
+    return this.webEnabled && this.draftMode() === 'search' && text.length > 0 &&
+      (!this.commandMode(text) || /^[\/／]搜\s+\S/.test(text));
+  }
+
+  private changeDraft(value: string): void {
+    this.input = value;
+    if (!value.trim()) { this.chatOnly = false; }
+  }
+
+  private toggleChatOnly(): void {
+    if (this.working || this.busy || this.retryAvailable || this.privateDraft() || !this.webEnabled) { return; }
+    if (this.commandMode(this.input.trim()) === 'search') {
+      this.input = this.input.trim().replace(/^[\/／]搜\s*/, '');
+      this.chatOnly = false;
+    }
+    if (this.sendMode === 'search') { this.sendMode = 'off'; }
+    this.chatOnly = !this.chatOnly && !!this.input.trim();
+  }
+
+  private removeTransientMessages(): void {
+    if (this.messages.some((item: ChatMessage) => item.private_turn === true)) {
+      this.messages = this.messages.filter((item: ChatMessage) => !item.private_turn);
+    }
+  }
+
+  private forgetPrivate(): void {
+    this.removeTransientMessages();
+    if (this.privateDraft()) { this.changeDraft(''); }
+    if (this.sendMode === 'private') { this.sendMode = 'off'; }
+  }
+
+  private leaveChat(): void {
+    this.cancelOpening();
+    this.chatVisit++;
+    if (this.pendingMode === 'private' && this.busy) { this.stopReply('无痕对话已中断', false); }
+    this.forgetPrivate();
+  }
+
+  private restorePendingDraft(): void {
+    if (this.pendingMode === 'private' || this.input.trim()) { return; }
+    this.input = this.pendingText;
+    this.chatOnly = this.webEnabled && this.pendingMode === 'off' &&
+      (!!detectSearch(this.pendingText).query || this.sendMode === 'auto');
+    if (this.pendingMode === 'search' && !this.commandMode(this.pendingText) && !detectSearch(this.pendingText).query) {
+      this.sendMode = 'search';
+    }
+  }
+
+  private modeLabelFor(mode: string): string {
+    if (mode === 'private') { return '本次无痕'; }
+    if (mode === 'search') { return '本次搜索'; }
+    if (mode === 'auto') { return '自动联网'; }
+    return '普通';
+  }
+
+  private modeHint(mode: string): string {
+    if (mode === 'private') { return '本次仍由模型处理，不保存问答正文。离开聊天即清除。'; }
+    if (mode === 'search') { return '请只输入公开关键词，搜索成功另计费。'; }
+    if (mode === 'auto') { return '仅用本条消息和角色卡，模型可搜索或阅读链接。按用量计费。'; }
+    return '';
+  }
+
+  private chooseMode(mode: string): void {
+    if (this.working || this.busy || this.retryAvailable) { return; }
+    if ((mode === 'search' || mode === 'auto') && !this.webEnabled) { return; }
+    if (mode === 'private' && !this.privateEnabled) { return; }
+    const discard = mode !== 'private' && this.privateDraft() && this.input.length > 0;
+    if (discard) { this.input = ''; }
+    else if (mode !== 'search' && this.commandMode(this.input.trim()) === 'search') {
+      // Switching to normal chat explicitly cancels a pasted search directive.
+      this.input = this.input.trim().replace(/^[\/／]搜\s+/, '');
+    }
+    this.sendMode = mode;
+    this.chatOnly = mode === 'off' && this.webEnabled && !!detectSearch(this.input).query;
+    this.openChatPanel('');
+    if (discard) { this.notice = '已清除无痕草稿'; }
+  }
+
+  private modeError(mode: string, text: string): string {
+    const command = this.commandMode(text);
+    if (command && !/^[\/／](搜|无痕)\s+\S/.test(text)) { return '请在指令和空格后输入内容'; }
+    if ((command && /[\/／](搜|无痕)/.test(text.slice(1))) ||
+      (mode === 'private' && command === 'search') ||
+      (command === 'private' && this.sendMode === 'search')) {
+      return '无痕和联网不能同时使用，每次只能选择一种指令';
+    }
+    if (mode === 'private' && !this.privateEnabled) { return '当前服务不支持无痕对话，未发送'; }
+    if ((mode === 'search' || mode === 'auto') && !this.webEnabled) { return '当前服务不支持联网，未发送'; }
+    if (mode === 'search' && Array.from(this.searchWords(text)).length > 512) { return '请把搜索词缩短到 512 字以内'; }
+    return '';
+  }
+
+  private webProgress(status: string): string {
+    if (status === 'searching') { return '正在搜索网页…'; }
+    if (status === 'reading') { return '正在阅读链接…'; }
+    if (status === 'ready') { return '已获取资料，正在整理…'; }
+    if (status === 'unused') { return '这次未联网'; }
+    if (status === 'failed') { return '联网未成功'; }
+    return '';
+  }
+
+  private safeSources(sources?: WebSource[]): WebSource[] {
+    const valid: WebSource[] = [];
+    if (!sources || !Array.isArray(sources)) { return valid; }
+    const seen = new Set<string>();
+    for (let i = 0; i < sources.length && valid.length < 5; i++) {
+      const item = sources[i];
+      if (!item || typeof item.url !== 'string' || item.url.length > 1024 || seen.has(item.url) ||
+        !/^https:\/\/([a-z0-9-]+\.)+([a-z]{2,63}|xn--[a-z0-9-]+)(:443)?([/?#][^\s\\<>"']*)?$/i.test(item.url) ||
+        /^https:\/\/[^/?#]*\.(local|localhost|internal|corp|lan|home|arpa|onion)(:443)?([/?#]|$)/i.test(item.url) ||
+        /[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/.test(item.url)) { continue; }
+      seen.add(item.url);
+      const title = typeof item.title === 'string' ?
+        item.title.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, ' ').trim().slice(0, 140) : '';
+      valid.push({ title: title || '查看原文', url: item.url });
+    }
+    return valid;
+  }
+
+  private async openSource(url: string): Promise<void> {
+    if (!this.connected || !this.foreground || this.working || this.busy ||
+      !this.safeSources([{ title: '', url: url }]).length) { return; }
+    const revision: number = this.connectionRevision;
+    const chat: string = this.conversationId;
+    const visit: number = this.chatVisit;
+    this.working = true;
+    try {
+      const answer = await this.getUIContext().getPromptAction().showDialog({
+        title: '打开外部网页？',
+        message: '将在浏览器中访问以下网址，网站会收到访问请求。\n' + url,
+        buttons: [{ text: '取消', color: Colors.secondary }, { text: '打开', color: Colors.brand }]
+      });
+      if (answer.index !== 1 || !this.foreground || visit !== this.chatVisit ||
+        revision !== this.connectionRevision || chat !== this.conversationId) { return; }
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      await context.startAbility({ action: 'ohos.want.action.viewData', entities: ['entity.system.browsable'], uri: url });
+    } catch (_) {
+      if (revision === this.connectionRevision) { this.notice = '未能打开网页，可长按复制链接'; }
+    } finally {
+      if (revision === this.connectionRevision) { this.working = false; }
+    }
+  }
+
   private async sendMessage(retry: boolean = false): Promise<void> {
+    if (this.memorySaving) { return; }
     if (this.busy || this.working || !this.connected || !this.foreground) { return; }
     if (this.characterArchived) { this.notice = '角色已归档，请先选择可用角色'; return; }
     if (this.modelProvider === 'compatible' && !this.modelConfigured) {
@@ -833,14 +1135,27 @@ struct Index {
       this.notice = '上一条还未确认，请先核对、重试或忽略';
       return;
     }
-    const text: string = retry ? this.pendingText : this.input.trim();
-    if (!text) { return; }
+    const original: string = retry ? this.pendingText : this.input.trim();
+    if (!original) { return; }
+    const text: string = this.commandMode(original) ? original.replace(/^／/, '/') : original;
+    const mode: string = retry ? this.pendingMode : this.draftMode();
+    const failure: string = this.modeError(mode, text);
+    if (failure) { this.notice = failure; return; }
+    const transient: boolean = mode === 'private';
+    this.removeTransientMessages();
     if (!this.conversationId) {
+      const account: number = this.connectionRevision;
+      const visit: number = this.chatVisit;
+      const auto: boolean = this.sendMode === 'auto';
       await this.createConversation();
-      if (!this.conversationId || !this.foreground || !this.connected) { return; }
+      if (!this.conversationId || !this.foreground || !this.connected || account !== this.connectionRevision ||
+        visit !== this.chatVisit) { return; }
+      if (auto) { this.sendMode = 'auto'; }
     }
+    if (!retry && (this.sendMode !== 'auto' || transient)) { this.sendMode = 'off'; }
     const requestId: string = retry && this.retryStatus !== 'ended' ? this.pendingClientId : this.newRequestId();
-    this.pendingText = text;
+    this.pendingMode = mode;
+    this.pendingText = transient ? '' : text;
     this.pendingClientId = requestId;
     this.pendingConversationId = this.conversationId;
     this.retryAvailable = false;
@@ -848,10 +1163,14 @@ struct Index {
     const current: number = ++this.generation;
     this.notice = '';
     this.replyPreview = '';
+    this.webStatus = '';
+    let sources: WebSource[] = [];
     if (!retry) {
       // The user may have started a new draft while the conversation was created.
-      if (this.input.trim() === text) { this.input = ''; }
-      this.messages = [...this.messages, { id: 'draft-' + requestId, role: 'user', content: text }];
+      if (this.input.trim() === original) { this.changeDraft(''); }
+      const question: ChatMessage = { id: 'draft-' + requestId, role: 'user', content: text };
+      if (transient) { question.private_turn = true; }
+      this.messages = [...this.messages, question];
     }
     this.busy = true;
     this.scrollToLatest(true);
@@ -861,23 +1180,37 @@ struct Index {
         if (event === 'token' && payload.text) {
           this.replyPreview += payload.text;
           this.scrollToLatest();
+        } else if ((mode === 'auto' || mode === 'search') && (event === 'web' || event === 'completed')) {
+          if (event === 'web') { this.webStatus = payload.status || ''; }
+          if (payload.sources) { sources = this.safeSources(payload.sources); }
         }
-      });
+      }, mode, this.webEnabled);
       if (current === this.generation) {
+        if (mode === 'auto' && this.webStatus === 'unused') { this.notice = '本轮未使用联网搜索或网页阅读'; }
         this.clearPending();
         if (this.replyPreview) {
-          this.messages = [...this.messages, { id: 'draft-answer-' + requestId, role: 'assistant', content: this.replyPreview }];
+          const answer: ChatMessage = { id: 'draft-answer-' + requestId, role: 'assistant', content: this.replyPreview };
+          if (transient) { answer.private_turn = true; }
+          if (sources.length) { answer.sources = sources; }
+          this.messages = [...this.messages, answer];
+          this.scrollToLatest();
         }
       }
     } catch (error) {
       if (current === this.generation) {
+        if (transient) {
+          this.forgetPrivate();
+          this.clearPending();
+          this.error(new Error('无痕消息未完成，已清除本次内容'));
+          return;
+        }
         this.retryAvailable = true;
         this.retryStatus = 'unknown';
         this.messages = this.messages.filter((item: ChatMessage) => item.id !== 'draft-' + requestId);
         if (error instanceof ApiError && [400, 401, 403, 404, 409, 413, 422].includes(error.statusCode) &&
           !(retry && error.statusCode === 409 && !error.errorCode)) {
+          this.restorePendingDraft();
           this.clearPending();
-          if (!this.input.trim()) { this.input = text; }
           if (error.errorCode === 'model_key_required') {
             this.modelConfigured = false;
             this.tab = Page.Settings;
@@ -889,25 +1222,49 @@ struct Index {
       if (current === this.generation) {
         this.busy = false;
         this.replyPreview = '';
-        await this.recoverConversation(true);
+        this.webStatus = '';
+        if (!transient) { await this.recoverConversation(true); }
       }
     }
   }
 
   private async setMemoryEnabled(value: boolean): Promise<void> {
-    if (!this.connected || this.busy || this.working) { return; }
-    const previous = this.memoryEnabled;
+    if (!this.connected || this.busy || this.working || value === this.memoryEnabled) { return; }
+    let confirmed = this.memoryEnabled;
     this.memoryEnabled = value;
-    this.working = true;
+    // The switch reflects the latest tap. Serialize account-wide writes so an
+    // older PATCH never overtakes a new one, without locking unrelated pages.
+    if (this.memorySaving) { return; }
+    const revision = this.connectionRevision;
+    this.memorySaving = true;
     try {
-      const result = await this.api.request<SettingsResult>('/v1/memory-settings', http.RequestMethod.PATCH,
-        JSON.stringify({ memory_enabled: value }));
-      this.memoryEnabled = result.memory_enabled;
-      this.notice = result.memory_enabled ? '已开启新记忆整理' : '已暂停产生新记忆，聊天历史仍会保存';
-    } catch (error) {
-      this.memoryEnabled = previous;
-      this.error(error as Error);
-    } finally { this.working = false; }
+      while (revision === this.connectionRevision) {
+        const requested = this.memoryEnabled;
+        try {
+          const result = await this.api.request<SettingsResult>('/v1/memory-settings', http.RequestMethod.PATCH,
+            JSON.stringify({ memory_enabled: requested }));
+          if (revision !== this.connectionRevision) { return; }
+          if (typeof result.memory_enabled !== 'boolean') { throw new Error('未能确认记忆设置，请重试'); }
+          confirmed = result.memory_enabled;
+        } catch (error) {
+          if (revision !== this.connectionRevision) { return; }
+          // A lost response may still have committed. Send a newer choice
+          // explicitly, even if it matches the last confirmed setting.
+          if (requested !== this.memoryEnabled) { continue; }
+          this.memoryEnabled = confirmed;
+          this.error(error as Error);
+          return;
+        }
+        if (requested !== this.memoryEnabled && confirmed !== this.memoryEnabled) { continue; }
+        this.memoryEnabled = confirmed;
+        if (this.tab === Page.Memories && !this.working) {
+          this.notice = confirmed ? '已开启新记忆整理' : '已暂停产生新记忆，聊天历史仍会保存';
+        }
+        return;
+      }
+    } finally {
+      if (revision === this.connectionRevision) { this.memorySaving = false; }
+    }
   }
 
   private clearMemoryDetail(): void {
@@ -1125,6 +1482,7 @@ struct Index {
   private async storyChanged(): Promise<void> {
     this.contextEntries = [];
     this.contextStoryCount = 0;
+    this.contextWeb = '';
     this.contextOmissions = '';
     this.contextStale = true;
     this.contextCharacterRevision = 0;
@@ -1142,6 +1500,10 @@ struct Index {
       this.contextStale = manifest.stale === true;
       this.contextOmissions = this.omissionHint(manifest);
       this.contextStoryCount = (manifest.sections || []).filter((item: ContextSection) => item.name === 'story').length;
+      const web = (manifest.sections || []).find((item: ContextSection) => item.name === 'web');
+      this.contextWeb = web && manifest.web_status === 'ready' ?
+        this.modeLabelFor(manifest.web_mode || 'search') + ' · ' + (web.source_count || 0) + ' 条参考来源' :
+        manifest.web_status === 'unused' ? '自动联网 · 本轮未使用网络资料' : '';
       this.contextBudget = manifest.budget ?
         '预计输入 ' + manifest.budget.input_tokens + ' / ' + manifest.budget.input_limit + '（按字节估算）' : '';
       this.contextEntries = manifest.worldbook_entries || [];
@@ -1203,7 +1565,7 @@ struct Index {
       this.messages = [];
       this.hasOlderMessages = false;
       if (scope !== 'message') {
-        this.input = '';
+        this.changeDraft('');
         this.sceneDraft = '';
         this.sceneRevision = 0;
         this.conversationId = '';
@@ -1269,7 +1631,8 @@ struct Index {
     this.panelHeader('历史会话')
     List({ space: 10 }) {
       ListItem() {
-        Text(this.characterName + ' · 最近 ' + this.conversations.length + ' 个会话')
+        Text(this.characterName + ' · ' + (this.historyLoading ? '正在加载会话…' :
+          '最近 ' + this.conversations.length + ' 个会话'))
           .fontSize(14).fontColor(Colors.secondary).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
       }
       ForEach(this.conversations, (item: ConversationInfo) => {
@@ -1291,7 +1654,7 @@ struct Index {
       if (this.hasMoreConversations) {
         ListItem() {
           Button('查看更早的会话').attributeModifier(secondaryAction).id('moreConversations')
-            .enabled(!this.working).onClick(() => { this.showHistory(true); })
+            .enabled(!this.working && !this.historyLoading).onClick(() => { this.showHistory(true); })
         }
       }
       ListItem() {
@@ -1380,6 +1743,9 @@ struct Index {
             if (this.contextStoryCount > 0) {
               Text('采用了 ' + this.contextStoryCount + ' 条剧情约定').fontSize(14).fontColor(Colors.brand)
             }
+            if (this.contextWeb) {
+              Text(this.contextWeb).fontSize(14).fontColor(Colors.brand)
+            }
             if (this.contextOmissions) {
               Text(this.contextOmissions).fontSize(13).lineHeight(20).fontColor(Colors.secondary)
             }
@@ -1400,10 +1766,74 @@ struct Index {
   }
 
   @Builder
+  private modeOption(mode: string, title: string, detail: string) {
+    Row({ space: 10 }) {
+      Column({ space: 6 }) {
+        Text(title).fontSize(16).fontWeight(FontWeight.Medium).fontColor(Colors.ink)
+        Text(detail).fontSize(14).lineHeight(21).fontColor(Colors.secondary)
+      }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+      if (this.draftMode() === mode) {
+        Image($r('app.media.ic_check')).width(22).height(22).accessibilityText('已选')
+      }
+    }.padding(16).width('100%').borderRadius(18)
+      .backgroundColor(this.draftMode() === mode ? Colors.mint : Colors.surface)
+      .id('sendMode-' + mode).onClick(() => { this.chooseMode(mode); })
+  }
+
+  @Builder
+  private modePage() {
+    this.panelHeader('发送方式')
+    Scroll() {
+      Column({ space: 12 }) {
+        this.modeOption('off', '普通聊天', this.webEnabled ?
+          '明确说“帮我搜一下天气”等会自动提取搜索词。发送前可点「仅聊天」，本条就不会联网。' :
+          '按当前角色和记忆设置聊天。')
+        if (this.webEnabled) {
+          this.modeOption('auto', '自动联网', '在当前会话中持续开启。每次只用本条消息和角色卡，DeepSeek 自行决定是否搜索或阅读链接。按模型用量计费。')
+          this.modeOption('search', '本次搜索', '仅下一条，也可发送 /搜 加空格和关键词。搜索服务会收到预览中的关键词，请只填写公开信息。搜索成功另计费。')
+          Text('联网模式的问答会保存在聊天记录中，消息不参与自动记忆整理。')
+            .fontSize(13).lineHeight(20).fontColor(Colors.secondary)
+        }
+        if (this.privateEnabled) {
+          this.modeOption('private', '本次无痕', '仅下一条，也可发送 /无痕 加空格和问题。仍由模型处理，关闭联网，服务端仅留回执，不存问答正文。')
+          Text('离开聊天、退到后台、刷新或继续发送时，无痕问答将从本机消失。')
+            .fontSize(13).lineHeight(20).fontColor(Colors.secondary)
+        }
+      }.padding(16).width('100%').alignItems(HorizontalAlign.Start)
+    }.layoutWeight(1).width('100%').align(Alignment.Top)
+  }
+
+  @Builder
+  private sourceCards(id: string, sources: WebSource[]) {
+    if (sources.length > 0) {
+      Button((this.expandedSources === id ? '收起来源' : '参考来源') + ' · ' + sources.length)
+        .id('sources-' + id).fontSize(13).height(40).fontColor(Colors.brand).backgroundColor(Colors.mint)
+        .onClick(() => { this.expandedSources = this.expandedSources === id ? '' : id; })
+      if (this.expandedSources === id) {
+        ForEach(sources, (item: WebSource, index: number) => {
+          Column({ space: 5 }) {
+            Row({ space: 6 }) {
+              Text((index + 1) + '. ' + item.title).fontSize(14).lineHeight(21)
+                .fontColor(Colors.ink).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+              Image($r('app.media.ic_next')).width(16).height(16)
+            }.width('100%').constraintSize({ minHeight: 40 }).onClick(() => { this.openSource(item.url); })
+            Text(item.url).fontColor(Colors.brand).fontSize(13).lineHeight(19)
+              .textSelectable(TextSelectableMode.SELECTABLE_UNFOCUSABLE)
+              .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
+          }.alignItems(HorizontalAlign.Start).width('100%').padding(12).backgroundColor(Colors.surface).borderRadius(14)
+        }, (item: WebSource) => id + '-' + item.url)
+      }
+    }
+  }
+
+  @Builder
   private messageBubble(message: ChatMessage) {
     Row({ space: 8 }) {
       if (message.role === 'user') { Blank() }
       Column({ space: 5 }) {
+        if (message.private_turn) {
+          Text('无痕 · 仅本次可见').fontSize(12).fontColor(Colors.secondary)
+        }
         Text(message.content).fontSize(16).lineHeight(25)
           .fontColor(message.role === 'user' ? Colors.surface : Colors.ink)
           .textSelectable(TextSelectableMode.SELECTABLE_UNFOCUSABLE)
@@ -1411,6 +1841,9 @@ struct Index {
           .backgroundColor(message.role === 'user' ? Colors.brand : Colors.surface)
           .borderRadius({ topLeft: message.role === 'user' ? 19 : 5, topRight: message.role === 'user' ? 5 : 19,
             bottomLeft: 19, bottomRight: 19 })
+        if (message.role === 'assistant' && !message.private_turn && message.sources) {
+          this.sourceCards(message.id, this.safeSources(message.sources))
+        }
         if (this.chatPanel === 'manage' && !message.id.startsWith('draft-')) {
           Button('删除').id('deleteMessage-' + message.id).height(40).fontSize(14)
             .backgroundColor(Colors.rose).fontColor(Colors.danger).enabled(!this.working)
@@ -1451,7 +1884,7 @@ struct Index {
       if (this.busy) {
         ListItem() {
           Row() {
-            Text(this.replyPreview || '正在想…').fontSize(16).lineHeight(25)
+            Text(this.replyPreview || this.webProgress(this.webStatus) || '正在想…').fontSize(16).lineHeight(25)
               .fontColor(this.replyPreview ? Colors.ink : Colors.secondary)
               .padding({ left: 15, right: 15, top: 11, bottom: 11 })
               .constraintSize({ maxWidth: '85%' }).backgroundColor(Colors.surface)
@@ -1468,19 +1901,62 @@ struct Index {
   }
 
   @Builder
+  private searchPreview() {
+    Row({ space: 8 }) {
+      Column({ space: 3 }) {
+        Text('将搜索「' + this.searchWords(this.input.trim()) + '」')
+          .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).fontSize(13)
+          .lineHeight(18).fontColor(Colors.brand).id('searchPreview')
+        Text('仅限公开信息 · 搜索成功另计费 · ' + Array.from(this.searchWords(this.input.trim())).length + '/512 字')
+          .fontSize(12).lineHeight(17)
+          .fontColor(Array.from(this.searchWords(this.input.trim())).length > 512 ? Colors.danger : Colors.secondary)
+      }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+      Button('仅聊天').id('chatOnly').height(36).fontSize(13).backgroundColor(Colors.mint).fontColor(Colors.brand)
+        .enabled(!this.working).onClick(() => { this.toggleChatOnly(); })
+    }.width('100%')
+  }
+
+  @Builder
   private composer() {
     Column({ space: 8 }) {
-      if (this.messageLimit >= 0 && this.input.trim().length > 0 && this.conversationId) {
+      if (this.memorySaving) {
+        Text('正在保存记忆设置，完成后可发送').width('100%').fontSize(12).lineHeight(17).fontColor(Colors.secondary)
+      }
+      if (!this.busy && !this.retryAvailable) {
+        if (this.showSearchPreview()) {
+          this.searchPreview()
+        } else if (this.draftMode() !== 'off') {
+          Text(this.modeHint(this.draftMode())).width('100%').fontSize(12).lineHeight(17).fontColor(Colors.secondary)
+        } else if (this.chatOnly) {
+          Row({ space: 8 }) {
+            Text('本条仅聊天，不联网').fontSize(13).fontColor(Colors.secondary).layoutWeight(1)
+            if (this.sendMode === 'auto' || detectSearch(this.input).query.length > 0) {
+              Button('撤销').id('undoChatOnly').height(36).fontSize(13).backgroundColor(Colors.soft).fontColor(Colors.brand)
+                .enabled(!this.working).onClick(() => { this.toggleChatOnly(); })
+            }
+          }.width('100%')
+        } else if (this.webEnabled && detectSearch(this.input).needsQuery) {
+          Text('请在后面输入想搜索的关键词').width('100%').fontSize(12).lineHeight(17).fontColor(Colors.secondary)
+        } else if (this.sendMode === 'auto') {
+          Text('本条不联网').width('100%').fontSize(12).lineHeight(17).fontColor(Colors.secondary)
+        }
+      }
+      if (this.draftMode() !== 'search' && this.messageLimit >= 0 && this.input.trim().length > 0 && this.conversationId) {
         Text(this.budgetHint(false)).id('messageBudget').fontSize(12).width('100%')
           .fontColor(this.byteLength(this.input.trim()) > this.messageLimit ? Colors.danger : Colors.secondary)
       }
       if (this.retryAvailable && !this.busy) {
+        if (this.pendingMode !== 'off') {
+          Text(this.modeLabelFor(this.pendingMode) + (this.retryStatus === 'ended' ?
+            ' · 重新发送会发起新请求，可能再次计费' : ' · 先核对回复，重试沿用原请求编号'))
+            .fontSize(12).lineHeight(17).fontColor(Colors.secondary).width('100%')
+        }
         Row({ space: 8 }) {
           Text(this.pendingText).layoutWeight(1).fontSize(14).fontColor(Colors.secondary)
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
           Button(this.retryStatus === 'running' ? '核对回复' : this.retryStatus === 'ended' ? '重新发送' : '重试上一条')
             .id('retryMessage').fontSize(14).height(40)
-            .fontColor(Colors.brand).backgroundColor(Colors.mint).enabled(!this.working)
+            .fontColor(Colors.brand).backgroundColor(Colors.mint).enabled(!this.working && !this.memorySaving)
             .onClick(() => { this.sendMessage(true); })
           Button('忽略').id('dismissRetry').height(40).fontSize(14)
             .fontColor(Colors.secondary).backgroundColor(Colors.surface).enabled(!this.working)
@@ -1491,12 +1967,25 @@ struct Index {
         Button('选择其他角色').attributeModifier(secondaryAction).onClick(() => { this.tab = Page.Characters; })
       } else {
         Row({ space: 8 }) {
-          TextArea({ placeholder: '说点什么…', text: this.input }).id('chatInput')
+          if (this.webEnabled || this.privateEnabled) {
+            Button({ type: ButtonType.Capsule }) {
+              Row({ space: 4 }) {
+                Text(this.modeLabelFor(this.draftMode())).fontSize(13).fontColor(Colors.brand)
+                Image($r('app.media.ic_down')).width(13).height(13)
+              }
+            }.height(44).padding({ left: 10, right: 8 }).id('chooseSendMode')
+              .backgroundColor(this.draftMode() === 'off' ? Colors.soft : Colors.mint)
+              .accessibilityText('发送方式，当前' + this.modeLabelFor(this.draftMode()))
+              .enabled(!this.working && !this.busy && !this.retryAvailable)
+              .onClick(() => { this.openChatPanel('mode'); })
+          }
+          TextArea({ placeholder: this.sendMode === 'search' ? '公开关键词…' : this.sendMode === 'private' ?
+            '本次无痕…' : '说点什么…', text: this.input }).id('chatInput')
             .layoutWeight(1).fontSize(16).fontColor(Colors.ink).placeholderColor(Colors.secondary)
             .backgroundColor(Color.Transparent).caretColor(Colors.brand).maxLength(8000).maxLines(4)
             .constraintSize({ minHeight: 44, maxHeight: 116 }).padding({ left: 10, top: 11, bottom: 10, right: 4 })
             .enterKeyType(EnterKeyType.Send).onSubmit(() => { this.sendMessage(); })
-            .onChange((value: string) => { this.input = value; })
+            .onChange((value: string) => { this.changeDraft(value); })
           if (this.busy) {
             Button({ type: ButtonType.Circle }) {
               Row().width(15).height(15).borderRadius(4).backgroundColor(Colors.surface)
@@ -1506,7 +1995,8 @@ struct Index {
             Button({ type: ButtonType.Circle }) {
               Image($r('app.media.ic_send')).width(24).height(24)
             }.width(44).height(44).id('sendMessage').accessibilityText('发送')
-              .backgroundColor(Colors.brand).enabled(!this.working && !this.retryAvailable && this.input.trim().length > 0)
+              .backgroundColor(Colors.brand)
+              .enabled(!this.working && !this.memorySaving && !this.retryAvailable && this.input.trim().length > 0)
               .onClick(() => { this.sendMessage(); })
           }
         }.alignItems(VerticalAlign.Bottom).width('100%').padding(6)
@@ -1518,10 +2008,20 @@ struct Index {
   @Builder
   private chatPage() {
     Column() {
-      if (this.chatPanel === 'history') {
+      if (this.openingChat) {
+        Column({ space: 14 }) {
+          LoadingProgress().width(34).height(34).color(Colors.brand)
+          Text(this.openingChat).fontSize(16).fontColor(Colors.ink).maxLines(2)
+            .textAlign(TextAlign.Center).textOverflow({ overflow: TextOverflow.Ellipsis })
+          Button('返回').id('cancelOpening').height(40).fontSize(15)
+            .fontColor(Colors.brand).backgroundColor(Colors.mint).onClick(() => { this.cancelOpening(true); })
+        }.layoutWeight(1).width('100%').padding(24).justifyContent(FlexAlign.Center)
+      } else if (this.chatPanel === 'history') {
         this.historyPage()
       } else if (this.chatPanel === 'tools') {
         this.chatTools()
+      } else if (this.chatPanel === 'mode') {
+        this.modePage()
       } else if (this.chatPanel === 'story') {
         StoryManager({
           api: this.api, characterId: this.characterId, characterName: this.characterName,
@@ -1669,7 +2169,8 @@ struct Index {
           Row({ space: 12 }) {
             Column({ space: 4 }) {
               Text('自动整理新记忆').fontSize(16).fontWeight(FontWeight.Medium).fontColor(Colors.ink)
-              Text('对账号下所有现实陪伴会话生效').fontSize(12).lineHeight(18).fontColor(Colors.secondary)
+              Text(this.memorySaving ? '正在保存设置…' : '对账号下所有现实陪伴会话生效')
+                .fontSize(12).lineHeight(18).fontColor(Colors.secondary)
             }.alignItems(HorizontalAlign.Start).layoutWeight(1)
             Toggle({ type: ToggleType.Switch, isOn: this.memoryEnabled }).selectedColor(Colors.brand)
               .enabled(!this.busy && !this.working).accessibilityText('自动整理新记忆')
@@ -1768,7 +2269,7 @@ struct Index {
       FieldLabel('服务地址')
       TextInput({ placeholder: 'https://你的域名', text: this.endpoint }).id('endpointInput')
         .attributeModifier(inputStyle).accessibilityText('服务地址')
-        .enabled(!this.working).onChange((value: string) => { this.endpoint = value; })
+        .enabled(!this.working).onChange((value: string) => { this.changeEndpoint(value); })
       FieldLabel('连接口令')
       TextInput({ placeholder: '输入账号的独立连接口令', text: this.connectionToken }).id('tokenInput')
         .attributeModifier(inputStyle).type(InputType.Password).enableAutoFill(false)
@@ -1894,7 +2395,8 @@ struct Index {
       .backgroundColor(this.tab === index ? Colors.mint : Color.Transparent)
   }
 
-  build() {
+  @Builder
+  private content() {
     Column() {
       if (this.connected) {
         if (this.notice) { this.noticeBar() }
@@ -1904,10 +2406,12 @@ struct Index {
           TabContent() { this.rolesPage() }.tabBar(this.navItem(Page.Characters, '角色', $r('app.media.ic_roles')))
           TabContent() { this.settingsPage() }.tabBar(this.navItem(Page.Settings, '设置', $r('app.media.ic_settings')))
         }.layoutWeight(1).width('100%').vertical(this.sideNavigation).scrollable(!this.sideNavigation)
+          .animationDuration(0)
           .barWidth(this.sideNavigation ? 80 : '100%').barHeight(this.sideNavigation ? '100%' : 68)
           .barBackgroundColor(Colors.surface)
           .divider({ strokeWidth: 1, color: Colors.line })
           .onChange((index: number) => {
+            if (index !== Page.Chat) { this.leaveChat(); }
             this.tab = index;
             if (index === Page.Chat) { this.scrollToLatest(); }
             if (index !== Page.Settings) { this.modelApiKey = ''; }
@@ -1919,5 +2423,17 @@ struct Index {
       .onAreaChange((_previous: Area, current: Area) => {
         this.resizePage(Number(current.width), Number(current.height));
       })
+  }
+
+  build() {
+    Stack() {
+      this.content()
+      if (!this.foreground) {
+        Column({ space: 12 }) {
+          Image($r('app.media.ic_lock')).width(32).height(32)
+          Text('心伴').fontSize(18).fontColor(Colors.secondary)
+        }.width('100%').height('100%').justifyContent(FlexAlign.Center).backgroundColor(Colors.page)
+      }
+    }.width('100%').height('100%')
   }
 }

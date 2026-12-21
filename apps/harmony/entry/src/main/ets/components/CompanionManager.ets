@@ -30,6 +30,9 @@ export struct CompanionManager {
   @State private books: WorldbookInfo[] = [];
   @State private working: boolean = false;
   @State private loading: boolean = false;
+  @State private cardsReady: boolean = false;
+  @State private booksReady: boolean = false;
+  @State private personaReady: boolean = false;
   @State @Watch('showStart') private section: number = 0;
   private editorScroller: Scroller = new Scroller();
   @State private editId: string = '';
@@ -68,17 +71,38 @@ export struct CompanionManager {
   private personaDescriptionEdited: boolean = false;
   private requestRevision: number = 0;
   private mounted: boolean = false;
+  private scopeToken: string = '';
+  private scopeAddress: string = '';
 
   aboutToAppear(): void { this.mounted = true; this.reloadForScope(); }
-  aboutToDisappear(): void { this.mounted = false; this.requestRevision++; }
+  aboutToDisappear(): void {
+    this.mounted = false;
+    this.requestRevision++;
+    this.clearAccountData();
+  }
+
+  private clearAccountData(): void {
+    this.scopeToken = '';
+    this.scopeAddress = '';
+    this.characters = [];
+    this.books = [];
+    this.cardJson = '';
+    this.newCharacter();
+    this.newBook();
+    this.personaName = '';
+    this.personaDescription = '';
+    this.personaRevision = 0;
+    this.personaNameEdited = false;
+    this.personaDescriptionEdited = false;
+  }
 
   private async reloadForScope(): Promise<void> {
     this.panel = '';
     this.cardJson = '';
     this.newCharacter();
     this.newBook();
-    this.characters = [];
-    this.books = [];
+    // All three lists are account-wide. Keep the same account's cards
+    // selectable while the active character and its bindings refresh.
     await this.refresh();
   }
 
@@ -176,29 +200,69 @@ export struct CompanionManager {
   private async reload(preservePersona: boolean = false): Promise<void> {
     const request: number = ++this.requestRevision;
     const token: string = this.api.token;
+    const address: string = this.api.baseUrl;
+    if (this.scopeToken && (this.scopeToken !== token || this.scopeAddress !== address)) {
+      this.clearAccountData();
+      this.panel = '';
+    }
+    this.scopeToken = token;
+    this.scopeAddress = address;
+    const current = (): boolean => this.mounted && request === this.requestRevision &&
+      token === this.api.token && address === this.api.baseUrl;
+    // A failed auxiliary read must neither cancel the role list nor release
+    // editor controls before the remaining requests finish.
+    const failures: Error[] = [];
+    const failed = (error: Error): void => { failures.push(error); };
     this.loading = true;
+    this.cardsReady = false;
+    this.booksReady = false;
+    this.personaReady = false;
     try {
-      const cards = await this.api.request<CharacterInfo[]>('/v1/characters');
-      if (!this.mounted || request !== this.requestRevision || token !== this.api.token) { return; }
-      const books = await this.api.request<WorldbookInfo[]>('/v1/worldbooks');
-      if (!this.mounted || request !== this.requestRevision || token !== this.api.token) { return; }
-      const persona = await this.api.request<PersonaInfo>('/v1/persona');
-      if (!this.mounted || request !== this.requestRevision || token !== this.api.token) { return; }
-      this.characters = cards;
-      this.books = books;
-      if (!preservePersona || (!this.personaNameEdited && !this.personaDescriptionEdited)) {
-        this.personaNameEdited = false;
-        this.personaDescriptionEdited = false;
-        this.personaName = persona.name;
-        this.personaDescription = persona.description;
-        this.personaRevision = persona.revision;
-      }
-      const card = cards.find((item: CharacterInfo) => item.id === this.editId) ||
-        cards.find((item: CharacterInfo) => item.id === this.characterId);
-      if (card) { this.fillCharacter(card); } else { this.newCharacter(); }
-    } catch (error) {
-      if (this.mounted && request === this.requestRevision && token === this.api.token) { throw error as Error; }
+      const roles = this.api.request<CharacterInfo[]>('/v1/characters').then((cards: CharacterInfo[]): void => {
+        if (!current()) { return; }
+        this.characters = cards;
+        const card = cards.find((item: CharacterInfo) => item.id === this.editId) ||
+          cards.find((item: CharacterInfo) => item.id === this.characterId);
+        if (card) { this.fillCharacter(card); } else { this.newCharacter(); }
+        this.cardsReady = true;
+      }).catch(failed);
+      const worldbooks = this.api.request<WorldbookInfo[]>('/v1/worldbooks').then((books: WorldbookInfo[]): void => {
+        if (!current()) { return; }
+        this.books = books;
+        this.booksReady = true;
+      }).catch(failed);
+      const profile = this.api.request<PersonaInfo>('/v1/persona').then((persona: PersonaInfo): void => {
+        if (!current()) { return; }
+        if (!preservePersona || (!this.personaNameEdited && !this.personaDescriptionEdited)) {
+          this.personaNameEdited = false;
+          this.personaDescriptionEdited = false;
+          this.personaName = persona.name;
+          this.personaDescription = persona.description;
+          this.personaRevision = persona.revision;
+        }
+        this.personaReady = true;
+      }).catch(failed);
+      await Promise.all([roles, worldbooks, profile]);
+      if (current() && failures.length) { throw failures[0]; }
     } finally { if (request === this.requestRevision) { this.loading = false; } }
+  }
+
+  private canEditSection(): boolean {
+    if (this.loading) { return false; }
+    if (this.section === 2) { return this.personaReady; }
+    return this.cardsReady && (this.section === 0 || this.booksReady);
+  }
+
+  private canSelectCard(): boolean {
+    return this.mounted && !this.disabled && !this.working && !this.panel && this.section === 0 &&
+      this.characters.length > 0 && !!this.scopeToken && this.scopeToken === this.api.token &&
+      this.scopeAddress === this.api.baseUrl;
+  }
+
+  private selectCard(id: string): void {
+    if (this.canSelectCard() && this.characters.some((card: CharacterInfo) => card.id === id)) {
+      this.onSelect(id);
+    }
   }
 
   private async run(action: () => Promise<void>): Promise<void> {
@@ -506,12 +570,12 @@ export struct CompanionManager {
           IconButton({ label: '新建角色', filled: true, action: (): void => {
             this.newCharacter();
             this.panel = 'character';
-          } }).id('newCharacter').enabled(!this.disabled && !this.working && !this.loading)
+          } }).id('newCharacter').enabled(!this.disabled && !this.working && this.canEditSection())
         } else if (this.section === 1) {
           IconButton({ label: '新建世界书', filled: true, action: (): void => {
             this.newBook();
             this.panel = 'newBook';
-          } }).id('newWorldbook').enabled(!this.disabled && !this.working && !this.loading)
+          } }).id('newWorldbook').enabled(!this.disabled && !this.working && this.canEditSection())
         }
       }
     }.width('100%').padding({ top: 12, bottom: 12, left: 18, right: 16 })
@@ -542,7 +606,7 @@ export struct CompanionManager {
             IconButton({ icon: $r('app.media.ic_edit'), label: '编辑' + card.name, action: (): void => {
               this.fillCharacter(card);
               this.panel = 'character';
-            } }).id('editCharacter-' + card.id)
+            } }).id('editCharacter-' + card.id).enabled(this.canEditSection())
           }.width('100%')
           if (card.description) {
             Text(card.description).fontSize(14).lineHeight(22).fontColor(Colors.secondary)
@@ -552,12 +616,13 @@ export struct CompanionManager {
             .id('selectCharacter-' + card.id).height(43).width('100%').fontSize(15).borderRadius(14)
             .backgroundColor(card.id === this.characterId ? Colors.brand : Colors.soft)
             .fontColor(card.id === this.characterId ? Colors.surface : Colors.brand)
-            .onClick(() => { this.onSelect(card.id); })
+            .onClick(() => { this.selectCard(card.id); })
         }.width('100%').padding(16).alignItems(HorizontalAlign.Start).borderRadius(20)
           .backgroundColor(Colors.surface)
           .border({ width: 1, color: card.id === this.characterId ? '#96CEBD' : Colors.surface })
       }, (card: CharacterInfo) => card.id + ':' + card.revision + ':' + card.is_default + ':' + card.archived)
       Button('导入 V2 角色卡').attributeModifier(secondaryAction).id('importCharacter')
+        .enabled(this.canEditSection())
         .onClick(() => { this.cardJson = ''; this.panel = 'import'; })
       Column({ space: 12 }) {
         Row({ space: 8 }) {
@@ -571,7 +636,7 @@ export struct CompanionManager {
             .backgroundColor(Colors.soft).onClick(() => { this.onState(false); })
           Button('重置状态').layoutWeight(1).height(42).fontSize(14).fontColor(Colors.brand)
             .backgroundColor(Colors.soft).enabled(!this.archived).onClick(() => { this.onState(true); })
-        }.width('100%')
+        }.width('100%').enabled(this.canEditSection())
       }.padding(16).width('100%').alignItems(HorizontalAlign.Start).backgroundColor(Colors.surface).borderRadius(20)
     }.width('100%').alignItems(HorizontalAlign.Start)
   }
@@ -833,8 +898,11 @@ export struct CompanionManager {
   build() {
     Column() {
       this.managerHeader()
-      if (this.loading && !this.characters.length) {
+      if (this.loading && !this.panel && (this.section !== 0 || !this.characters.length)) {
         LoadingProgress().width(36).height(36).color(Colors.brand).margin({ top: 32 })
+      } else if (!this.loading && !this.panel && !this.canEditSection() &&
+        (this.section !== 0 || !this.characters.length)) {
+        Text('加载失败，请点右上角刷新').fontSize(14).fontColor(Colors.secondary).margin({ top: 32 })
       } else {
         Scroll(this.editorScroller) {
           Column() {
@@ -858,7 +926,7 @@ export struct CompanionManager {
               this.personaEditor()
             }
           }.width('100%').padding({ left: 16, right: 16, top: 8, bottom: 20 })
-            .enabled(!this.disabled && !this.working && !this.loading)
+            .enabled(!this.disabled && !this.working && (this.canEditSection() || this.canSelectCard()))
         }.width('100%').layoutWeight(1).align(Alignment.Top)
       }
     }.width('100%').height('100%')

@@ -1,19 +1,39 @@
 import argparse
 import asyncio
 import json
+import secrets
 
 import uvicorn
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from .backup import backup_sqlite, restore_sqlite
 from .config import Settings
 from .db import make_database
 from .embeddings import Embedder, make_embedder
+from .ledger import DeletionLedger, invalidate_credential
 from .migrations.manager import migrate
 from .model_check import check_model
-from .models import Memory
+from .models import Memory, User
 from .retrieval import queue_index
-from .security import issue_user
+from .security import issue_user, token_digest
+
+
+def change_token(factory, ledger, user_id: str, *, revoke: bool):
+    """Operator-only. A revocation disables all devices using this account."""
+    token = None if revoke else secrets.token_urlsafe(32)
+    with factory.begin() as session:
+        locked = session.execute(
+            update(User)
+            .where(User.id == user_id, User.is_demo.is_(False))
+            .values(memory_epoch=User.memory_epoch)
+        )
+        if locked.rowcount != 1:
+            raise ValueError("Select an existing non-demo user ID")
+        ledger.record_credential(session, user_id, "token")
+        invalidate_credential(
+            session, user_id, "token", new_token_hash=token_digest(token) if token else None
+        )
+    return token
 
 
 def main():
@@ -24,6 +44,9 @@ def main():
     serve.add_argument("--port", type=int, default=8000)
     user = commands.add_parser("create-user")
     user.add_argument("--name", required=True)
+    for command in ("rotate-token", "revoke-token"):
+        token_cmd = commands.add_parser(command, help="Invalidate the account token on all devices")
+        token_cmd.add_argument("--user-id", required=True, help="Non-demo account ID")
     commands.add_parser("migrate")
     commands.add_parser("prepare-model")
     commands.add_parser("check-model", help="Probe model streaming and extraction (two API calls)")
@@ -59,6 +82,19 @@ def main():
                 {"model": settings.embedding_model, "dimensions": len(vector), "ready": True}
             )
         )
+    elif args.command in {"rotate-token", "revoke-token"}:
+        settings = Settings()
+        engine, factory = make_database(settings.database_url)
+        try:
+            token = change_token(
+                factory,
+                DeletionLedger(settings.deletion_ledger_path),
+                args.user_id,
+                revoke=args.command == "revoke-token",
+            )
+            print(json.dumps({"user_id": args.user_id, "token": token}))
+        finally:
+            engine.dispose()
     elif args.command in {"migrate", "reindex"}:
         settings = Settings()
         engine, factory = make_database(settings.database_url, initialize=False)

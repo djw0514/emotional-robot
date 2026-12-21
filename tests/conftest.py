@@ -15,6 +15,8 @@ def system(tmp_path):
         demo_mode=False,
         embedding_provider="none",
         deletion_ledger_path=tmp_path / "deletions.sqlite",
+        model_key_file=tmp_path / "secrets" / "model-keys.key",
+        backup_key_file=tmp_path / "secrets" / "backup.key",
     )
     app = create_app(settings)
     with app.state.factory.begin() as session:

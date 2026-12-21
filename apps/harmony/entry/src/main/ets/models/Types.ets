@@ -1,5 +1,7 @@
 export interface UserInfo {
   chat_tools_version?: number;
+  web_search_enabled?: boolean;
+  private_turn_enabled?: boolean;
   id: string;
   name: string;
   memory_enabled: boolean;
@@ -15,11 +17,18 @@ export interface ConversationInfo {
   scene_revision?: number;
 }
 
+export interface WebSource {
+  title: string;
+  url: string;
+}
+
 export interface ChatMessage {
   id: string;
   role: string;
   content: string;
   reply_completed?: boolean;
+  sources?: WebSource[];
+  private_turn?: boolean;
 }
 
 export interface MemoryItem {
@@ -59,6 +68,8 @@ export interface StreamPayload {
   text?: string;
   message?: string;
   memory_ids?: string[];
+  status?: string;
+  sources?: WebSource[];
 }
 
 export interface DeletionJob {
@@ -169,9 +180,12 @@ export interface ContextOmission {
 export interface ContextSection {
   name: string;
   omitted_message_count?: number;
+  source_count?: number;
 }
 
 export interface ContextManifest {
+  web_mode?: string;
+  web_status?: string;
   omitted?: ContextOmission[];
   sections?: ContextSection[];
   budget?: ContextBudget;

@@ -42,6 +42,15 @@ local.properties
 
 # User conversations and evaluation output
 data/private/
+/data/secrets/
+/infra/private/
+/infra/secrets/
+/infra/secrets-postgres/
+*.db.manifest.json
+*.sqlite.manifest.json
+*.sqlite3.manifest.json
+*.erbackup
+*.erbackup.manifest.json
 evals/results/
 *.log
 *.db
