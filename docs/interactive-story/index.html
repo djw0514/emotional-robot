@@ -1,0 +1,1033 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>十秒钟的雨 · 心伴互动故事</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#182f3c;--muted:#50626b;--line:#d8ddd8;--teal:#006657;--paper:#fffdf7;--warm:#ffd197}
+body{margin:0;background:#e6ede9;color:var(--ink);font:16px/1.7 system-ui,"Microsoft YaHei",sans-serif}
+button,input{font:inherit;color:inherit}
+button{background:transparent;border:none;cursor:pointer;min-height:42px;padding:5px 12px;border-radius:10px;touch-action:manipulation}
+button:focus-visible,input:focus-visible,summary:focus-visible{outline:3px solid #df8940;outline-offset:2px}
+button:hover:not(:disabled){background:#daeee7;color:#123e3d}
+button:disabled{opacity:.48;cursor:default}
+header,footer,main{width:min(1030px,94%);margin:auto}
+header,footer,nav,.line{display:flex;align-items:center;justify-content:space-between;gap:8px}
+header{padding:19px 0 14px}
+header strong{font-size:18px;letter-spacing:2px}
+small,footer,.minor{font-size:13px;color:var(--muted)}
+header button{font-size:14px;color:var(--teal)}
+main{display:grid;grid-template-columns:38% 62%;overflow:hidden;border-radius:24px;box-shadow:0 20px 54px #1e393516;background:var(--paper)}
+aside{position:relative;isolation:isolate;overflow:hidden;color:#fff8e5;padding:30px;display:flex;flex-direction:column;gap:12px;min-height:590px;background:linear-gradient(158deg,#102837,#2c5060 60%,#467363)}
+aside[data-place=roof]{background:linear-gradient(150deg,#242745,#414566 60%,#916275)}
+aside[data-place=shop]{background:linear-gradient(150deg,#412e3a,#804e42 60%,#b48350)}
+aside .line{color:#fff0d1;font:600 13px/1.5 monospace;letter-spacing:2px}
+#lamp:before{content:"";width:8px;height:8px;display:inline-block;border-radius:50%;background:#ff996b;box-shadow:0 0 11px #ff9069;margin-right:9px}
+h1{font:600 clamp(29px,3.5vw,41px)/1.4 "STSong","SimSun",serif;letter-spacing:4px;margin:17px 0 4px}
+#location{font-size:14px;opacity:.9;letter-spacing:1px}
+svg{position:absolute;width:100%;height:80%;bottom:0;left:0;z-index:-1;opacity:.9}
+#card{background:#fff4d7;color:#34332d;display:block;text-align:left;width:100%;margin-top:auto;box-shadow:0 7px 12px #08161c33;transform:rotate(-2deg);padding:17px 20px 14px;border-radius:3px;font:17px/1.75 "STSong","SimSun",serif}
+#card:hover{background:#ffebbd}
+#card b{display:block;border-bottom:1px dashed #88735160;margin-bottom:8px;padding-bottom:4px;font:600 12px/1.5 system-ui;letter-spacing:2px}
+#card span{display:block;color:#795734;font:13px system-ui;margin-top:8px}
+#notes{font-size:13px;color:#fff3d8;padding-top:10px;overflow-wrap:anywhere}
+article{padding:26px clamp(20px,3.5vw,44px) 24px;display:flex;flex-direction:column}
+#identity{font-size:14px;margin:8px 0 12px;line-height:1.55;color:var(--muted)}
+#identity b{color:var(--teal)}
+nav{padding:4px;border-radius:12px;background:#eff1eb;gap:3px}
+nav button{font-size:14px;flex:1;min-height:36px;padding:4px}
+nav [aria-pressed=true]{background:#fff;color:var(--teal);font-weight:bold;box-shadow:0 1px 4px #393e3322}
+#beat{color:var(--teal);font-size:13px;letter-spacing:2px;font-weight:700}
+#passage{margin-top:19px;overflow-wrap:anywhere}
+#echo{color:var(--teal);background:#eaf3ed;padding:10px 14px;border-radius:10px;font-size:15px;white-space:pre-line}
+#echo:empty{display:none}
+h2{font:600 24px/1.4 "STSong","SimSun",serif;margin:8px 0 12px;letter-spacing:1px}
+p{margin:10px 0}
+#speech{font-size:17px;font-weight:550;white-space:pre-line}
+#yourTurn{color:var(--muted);font-size:13px;margin-top:18px}
+#watch{color:var(--teal);font-weight:600;margin-right:-8px;font-size:14px}
+#choices{display:grid;gap:8px}
+#choices button{display:flex;text-align:left;align-items:center;gap:12px;width:100%;background:white;border:1px solid var(--line);border-radius:13px;padding:10px 14px;min-height:48px;font-size:15px}
+#choices button:hover{border-color:var(--teal);background:#eef7f2}
+#choices b{font:600 13px monospace;color:var(--teal);border-right:1px solid var(--line);padding-right:12px}
+#choices .secret{border-color:#d69e50;background:#fff4d7}
+form{margin:14px 0 7px;display:flex;gap:8px}
+input{width:100%;min-width:0;background:#f1f3ee;border:1px solid var(--line);border-radius:12px;padding:10px 12px}
+form button{flex-shrink:0;background:var(--teal);color:white;min-width:68px}
+details{font-size:13px;color:var(--muted);margin-top:5px}
+summary{cursor:pointer;padding:4px 0}
+footer{padding:14px 0 23px;flex-wrap:wrap}
+#found{color:var(--teal);font-weight:600}
+header>div{display:flex;gap:2px;flex-wrap:wrap;justify-content:flex-end}
+header #archiveButton{background:#d2e3db;font-weight:650}
+#mail{margin-top:10px;padding:0 12px;background:#f4edda;border-radius:12px;color:#5e4e34}
+#mail summary{padding:10px 0;font-weight:650}
+#mail p{font-size:14px}
+#mail .line{flex-wrap:wrap;padding-bottom:8px}
+#mail .line .go{margin-top:0;font-size:14px}
+#bookMenu{display:grid;grid-template-columns:repeat(auto-fit,minmax(115px,1fr));gap:5px}
+#bookMenu button{border:1px solid #d8caa8;background:#fffdf7;padding:4px;font-size:13px}
+#bookMenu button[aria-pressed=true]{background:#24443e;color:white}
+#route{text-align:left;font-size:14px;line-height:1.6;margin:auto 0 0;background:#0f273be6;border:1px solid #bfdad655;border-radius:16px;padding:14px}
+#route button{display:block;text-align:left;color:#fff4da;width:100%;margin:6px 0}
+#route [aria-current=step]{color:#112e34;background:#ffd897}
+#route button:disabled:not([aria-current]){color:#c1d9d4;opacity:.78}
+#route button[aria-current]{opacity:1}
+#route button:hover:not(:disabled){color:#0e5446;background:white}
+#route p{color:#d4e5e3;padding-left:12px;margin:0;font-size:12px}
+#nextLap,.go{background:var(--teal);color:white;font-weight:bold;width:100%;padding:11px 12px;margin-top:12px}
+#nextLap:hover,.go:hover{background:#134b41;color:white}
+#reelPage{overflow-wrap:anywhere}
+#reelPage .eyebrow{color:var(--teal);font-size:13px;letter-spacing:1px;font-weight:700}
+#reelPage .line>button{font-size:14px;color:var(--teal);background:#eaf2ed}
+#reelPage h2{margin:18px 0 6px}
+#reelPage p{white-space:pre-line}
+#reelPage .quote{border-left:3px solid #c69257;padding:12px 16px;color:#5c472b;background:#fff4d7;margin:8px 0 14px;border-radius:0 10px 10px 0}
+#reelPage .heard{font-size:14px;color:#0a5c4b;background:#e7f1eb;border-radius:10px;padding:11px 13px}
+#reelPage .ways{display:grid;gap:9px;margin:8px 0}
+#reelPage .ways button{border:1px solid var(--line);padding:11px 13px;text-align:left;background:white}
+#reelPage .trail{font-size:13px;line-height:1.7;color:var(--muted);padding:12px;border-radius:12px;background:#f3f3ec}
+#reelPage .ways button:hover{background:#e5f3ed;border-color:#7eab9f}
+#reelPage .ways .gold{background:#fff2d5;border-color:#d3a366}
+#reelPage .ways button small{display:block;margin-top:4px}
+#reelPage input[type=checkbox]{width:18px;height:18px;margin:0 8px 0 0;vertical-align:middle}
+#reelPage .settings{border-top:1px solid var(--line);padding-top:13px;margin-top:18px;font-size:14px}
+#reelPage .settings button{color:#943922;padding:3px 0}
+#shelf{font-size:14px;display:flex;gap:7px;flex-wrap:wrap;margin-bottom:14px}
+#shelf span{background:#f0efe8;color:var(--muted);padding:3px 9px;border-radius:7px}
+#shelf .lit{background:#dbebdf;color:#105844}
+#deckNote{white-space:pre-line;color:var(--teal);font-size:14px}
+[hidden]{display:none!important}
+@media(max-width:760px){
+ #route{grid-column:1/-1;margin:0;display:flex;gap:4px;padding:4px;border-radius:10px}
+ #route button{margin:0;font-size:12px;min-height:38px;padding:4px 2px;text-align:center}
+ #route p{display:none}
+ header strong{font-size:15px;letter-spacing:0}header strong small{display:none}
+ #reelPage{min-width:0}
+ header,main,footer{width:min(96%,580px)}header{padding:8px 2px}header button{padding:5px 8px}
+ main{display:block;border-radius:18px}aside{padding:17px 20px 15px;min-height:0;display:grid;grid-template-columns:1fr auto;gap:6px 10px}
+ aside .line{font-size:11px;grid-column:1/-1}h1{font-size:24px;letter-spacing:1px;margin:6px 0}#location{grid-column:1;font-size:12px}
+ #card{grid-column:2;grid-row:2/4;transform:none;width:auto;margin:3px 0;padding:8px 10px;font-size:14px;max-width:130px;line-height:1.45}
+ #card b{font-size:11px;letter-spacing:1px;margin:0 0 4px}#card span{font-size:11px;margin-top:4px}#notes{grid-column:1/-1;padding:2px 0 0;font-size:12px}
+ svg{height:135%;opacity:.48}article{padding:15px 16px}#passage{margin-top:12px}h2{font-size:21px;margin:6px 0}
+ #speech,body{font-size:15px}#yourTurn{margin-top:6px}#choices button{padding:8px 10px;font-size:14px;min-height:44px}
+ nav button{font-size:13px}footer{font-size:12px;padding:10px 7px}input{font-size:16px}#echo{font-size:14px}
+}
+@media(max-width:355px){h1{font-size:20px}#card{max-width:105px}nav button{font-size:12px}aside{padding:14px}header button{padding-inline:4px;font-size:12px}}
+</style>
+</head>
+<body>
+<header><strong>心伴 <small>／ 互动故事</small></strong><div><button id="archiveButton">周目档案</button><button id="undo">↶ 上一步</button><button id="restart">重开</button></div></header>
+<main>
+<aside id="place" data-place="studio">
+  <div class="line"><span id="lamp">FM 87.6</span><time id="time"></time></div>
+  <h1>十秒钟的雨</h1>
+  <div id="location"></div>
+  <svg aria-hidden="true" viewBox="0 0 360 460" preserveAspectRatio="xMidYMid slice">
+    <defs>
+      <pattern id="rain" width="31" height="45" patternUnits="userSpaceOnUse" patternTransform="rotate(16)">
+        <path d="M4 4v19M21 31v10" stroke="#c2e8eb" stroke-opacity=".24" stroke-linecap="round"/>
+      </pattern>
+      <pattern id="city" width="43" height="41" patternUnits="userSpaceOnUse">
+        <rect height="10" width="6" x="5" y="4" fill="#ffd19d"/><rect height="10" width="6" x="27" y="23" fill="#8da69d"/>
+      </pattern>
+      <path id="blocks" d="M0 200h32v-60h62v55h20v-17h55v50h50v-87h60v38h24v-28h63v309H0Z"/>
+    </defs>
+    <circle cx="254" cy="90" r="38" fill="#ffe0a4" opacity=".88"/>
+    <path d="M0 175l35-28 43 21 76-52 52 36 24-18 75 39 55-36v170H0" fill="#334f5b"/>
+    <use href="#blocks" fill="#132d39"/><use href="#blocks" fill="url(#city)" opacity=".78"/>
+    <path d="M-10 102Q162 224 370 85M-10 110Q162 232 370 93" stroke="#102633" stroke-width="2" fill="none"/>
+    <path d="M0 275L142 213 360 275V470H0" fill="#10242e"/>
+    <rect width="360" height="460" fill="url(#rain)"/>
+  </svg>
+  <button id="card"><b>点播单 00</b>想听十秒钟的雨。<br>要有两个人。<span>翻到背面 ↗</span></button>
+  <div id="notes"></div>
+  <div id="route" hidden></div>
+</aside>
+<article id="firstPage">
+  <nav aria-label="选择玩家身份，每个身份拥有独立进度">
+    <button data-role="self">扮演自己</button><button data-role="ye">扮演叶棠</button>
+  </nav>
+  <div id="identity"><b id="job"></b> <span id="mission"></span></div>
+  <nav aria-label="选择本局长度"><button data-len="3">小憩 · 3 幕</button><button data-len="5">短篇 · 5 幕</button><button data-len="7">加长 · 7 幕</button></nav>
+  <details id="mail">
+    <summary id="mailLabel"></summary>
+    <div id="bookMenu" aria-label="选择本局听众来信"></div>
+    <p id="mailText"></p>
+    <div class="line"><span id="prop"></span><button id="post" class="go">把信物放进夜班信箱</button></div>
+  </details>
+  <div id="passage" aria-live="polite">
+    <div class="line"><span id="beat"></span><small id="count"></small></div>
+    <p id="echo"></p><h2 id="title"></h2>
+    <p id="scene"></p><p id="speech"></p>
+  </div>
+  <div id="yourTurn" class="line"><span id="prompt"></span><button id="watch">继续看 ▷</button></div>
+  <button id="nextLap" hidden>开始第二周目 · 夜班值班员 →</button>
+  <div id="choices"></div>
+  <form id="talk"><input id="input" maxlength="140" autocomplete="off" aria-label="自由输入问题、台词或行动" placeholder="想问什么，或者想做什么？"><button>送出</button></form>
+  <div id="tip" role="status" class="minor"></div>
+  <details><summary>试试选项以外的玩法</summary>
+    <p>问「为什么是十秒？」或「谁写的？」不会往前跳。也可以说「我们去天台吧」「去吃碗面」「就叫薄荷雨」，或者直接动手翻点播单。到最后一幕，用按钮确定结局。</p>
+    <p>两个身份各有独立进度。叶棠知道一件搭档不知道的事，切到她的视角会提前揭晓谜底。每个身份有 6 个结局。重开只重置当前一局。</p>
+    <p>首轮结束后，进入同一晚的夜班值班员和末班车乘客视角。故事里的七封来信分别借鉴一部作品。选择信物，观察后两个人怎么使用它。</p>
+    <p>这是预写分支的离线小样，输入由本机规则识别，没有连接 AI。幕数在第一步行动前可选，临时绕路会多一幕。默认刷新即清空，可在「周目档案」里选择保存已通关的路线。</p>
+  </details>
+</article>
+<article id="reelPage" hidden aria-live="polite"></article>
+</main>
+<footer><span id="storage">原创试读 · 不联网 · 仅在当前页面保留进度</span><span id="found"></span></footer>
+<script>
+'use strict';
+const byId = id => document.getElementById(id);
+const plans = {3:['start','name','final'],5:['start','tape','name','signal','final'],7:['start','tape','guest','name','letter','signal','final']};
+const locations = {studio:'旧城电台 · 二号直播间',roof:'天台 · 水箱旁的雨棚',shop:'巷口面馆 · 靠窗的桌子'};
+const shelves = {self:new Set(),ye:new Set()};
+const games = new Map();
+let role='self', endings=shelves.self;
+const isHost = () => role==='ye';
+const partner = () => isHost() ? '罗川' : '叶棠';
+let historyStack = [], state;
+function changeRole(next) {
+  if (next===role) return;
+  if (next==='ye' && !games.has(next) && !state.ending && !state.titleKnown &&
+    !confirm('叶棠视角会提前揭晓点播单的秘密。现在切换吗？你的原进度会保留在本页。')) return;
+  games.set(role,{state,historyStack,draft:byId('input').value});
+  role=next;
+  endings=shelves[role];
+  const saved=games.get(role);
+  if (!saved) {reset(state.length);return;}
+  state=saved.state;
+  historyStack=saved.historyStack;
+  byId('input').value=saved.draft;
+  render();
+}
+function reset(length) {
+  historyStack = [];
+  state = {length, index:0, place:'studio', detour:false, back:false, why:false, wink:false, joke:false,
+    name:'', echo:'', ending:'', endingLine:'', souvenir:'', visited:[], sign:'', titleKnown:false,
+    work:0, posted:false, reel:0};
+  byId('mail').open=false;
+  byId('input').value = '';
+  render();
+}
+function save() {
+  historyStack.push(JSON.stringify(state));
+  if (historyStack.length > 48) historyStack.shift();
+}
+function step() { return state.detour ? 'detour' : plans[state.length][state.index]; }
+function rain() { return state.name || '窗边阵雨'; }
+function advance(line) {
+  if (state.detour) state.detour = false;
+  else state.index++;
+  state.echo = line;
+}
+function travel(place) {
+  if (state.place === place) { state.echo = partner()+'笑了。「咱俩已经到了呀。」'; return; }
+  if (state.visited.includes(place)) { state.echo = partner()+'看了一眼表。「刚从那儿来呢，先把这十秒录完？」'; return; }
+  if (step() === 'start') state.index++;
+  state.place = place;
+  state.visited.push(place);
+  state.detour = true;
+  state.echo = isHost() ? '罗川一把抄起便携录音机，把直播间交给值班同事。「听主持人的。走！」' :
+    place === 'roof' ? '「行。直播间交给夜班同事，咱们带上录音机。」她先一步推开了铁门。' :
+    '「走！我知道哪儿的雨闻起来像葱花。」她把录音机塞进外套，给值班同事比了个手势。';
+}
+function named(value) {
+  state.name = value;
+  state.echo = partner()+'把「' + value + '」写在录音标签上。「明年再听，我们两个一秒就能认出来。」';
+  if (step() === 'name') state.index++;
+}
+function clue(key) {
+  const repeat = state[key];
+  state[key] = true;
+  if (isHost()) {
+    state.echo = {
+      back:'两个小孔是你拿铅笔戳的。罗川走了过来，把笔放在你手边，笔身上刻着同样的两个点。',
+      why:'罗川想了想。「那天其实是我忘了推话筒。你替我背了三年的锅。」他敲了两下桌子，没再笑。',
+      titleKnown:'写信人就是你。你想要一段有罗川声音的录音，他却以为你只想把最后一期节目做好。',
+      wink:repeat ? '罗川试着打乱拍子。一下，一下，又一下。「这回多出来那一下，留给明天。」' :
+        '罗川回敲了两下。「我本来以为，三年前那个暗号你早就忘了。」'
+    }[key];
+    return;
+  }
+  const lines = {
+    back: ['点播单背面写着「试播第一天」。日期是三年前。纸上还戳着两个挨得很近的小孔。','两个小孔的间距，正好和她用铅笔敲出两下的节奏对得上。'],
+    why: ['「我第一次直播，紧张得十秒钟没出声。你在玻璃外敲了两下，替我圆场，说刚才播的是雨。」','「那次你还说，真要扣工资，我们一人五秒。」她笑得差点把录音机关了。'],
+    titleKnown: ['「我写的。三年前就想让你坐到话筒这边来。今晚再不递出去，明天这间屋子就拆了。」','「第零号听众，就是还没按下开播键、先戴着耳机听你的那个人呀。」'],
+    wink: ['你轻轻敲了两下。她下意识也回了两下。「原来你还记得。」','她把两声敲击又还给了你。这回，第二下故意慢了半拍。']
+  };
+  state.echo = lines[key][repeat ? 1 : 0];
+}
+function finish(which) {
+  const r = rain();
+  const sounds = state.souvenir || (state.place === 'roof' ? '雨棚的低音' : state.place === 'shop' ? '窗外的雨' : '两个人的呼吸');
+  let title, line;
+  if (isHost()) {
+    if (which==='secret') {
+      title='把第三拍留给明天';
+      line='你用铅笔回敲两下，把笔递过去。罗川没问署名的事，只在标签上画了第三个点。\n「《'+r+'》，这是第一期。下一期的片头，我也想好了。」';
+    } else if (which==='keep') {
+      title='一封不用寄的信';
+      line='你把录音留在自己的口袋里。罗川交回两把钥匙时，又单独递给你一份《'+r+'》。\n「这个是我录的。里面有我说的那声晚安，没经过电台。」';
+    } else {
+      title=state.place==='roof'?'屋顶上的署名':state.place==='shop'?'热汤里的名字':state.joke?'雷阵雨转晴':'本名播出';
+      line='你告诉罗川，写点播单的人就是你。他愣了愣，把自己的名字签在旁边。\n《'+r+'》里留着'+sounds+'。'+
+        (state.place==='shop'?'老板端来两碗面。「给两位署了名的气象专家。」':state.place==='roof'?'对面楼里有两支手电筒，一闪一闪地回礼。':state.joke?'他还加了一段极其不专业的打雷声。':'录音留给你们俩。收台报时时，你亲手为他推起了话筒。他第一次用本名道了晚安。');
+    }
+  } else if (which === 'secret') {
+    title = '第零号听众';
+    line = '你敲两下。她照旧回了两下。这次她把耳机给你戴上，自己走到了另一边。\n「欢迎收听《' + r + '》。第一期节目只有十秒钟。第二期，明晚还来吗？」';
+  } else if (which === 'keep') {
+    title = '耳机分你一半';
+    line = '录音只留了一份。左耳是' + sounds + '，右耳是她在憋笑。\n她给文件起名「' + r + ' · 两个人才能打开」，然后认真地把另一边耳机递给你。';
+  } else if (state.place === 'roof') {
+    title = '一座城的回信';
+    line = '值班同事播出了《' + r + '》。' + sounds + '刚停，对面楼就有人敲起了雨棚。叶棠冲那边鞠了一躬。\n「看，今晚的乐队还挺大。」';
+  } else if (state.place === 'shop') {
+    title = '菜单上多了一场雨';
+    line = '老板听完' + sounds + '，拿起粉笔在菜单上添了一行「' + r + '，双人份」。\n第二天你们又去了。两碗面，一个价，另收十秒钟的现场演出。';
+  } else if (state.joke) {
+    title = '局部有口技';
+    line = '「以下是两位人类努力扮演的《' + r + '》。」播到第八秒，你俩先笑场了。\n当晚唯一的听众留言是「明天能不能下点冰雹？」';
+  } else {
+    title = '明天还有雨';
+    line = '《' + r + '》播完，叶棠摘下耳机。录音里除了' + sounds + '，还能听见她数「三、二、一」。\n她把钥匙交回去，又转过身。「走吧。明天换你挑一个地方录。」';
+  }
+  state.ending = title;
+  state.endingLine = line;
+  state.reel = archiveNight(which);
+  endings.add(title);
+  state.echo = '';
+}
+// The player owns the host's choices. Only the other characters act on "继续看".
+function hostScene() {
+  const s=state;
+  switch(step()) {
+    case 'start':return [
+      '写信人就在话筒前',
+      '你是叶棠。三年前的试播日，你写了这张点播单。今夜电台停播，再过几分钟，罗川就要交回钥匙。',
+      '他拿起那张纸。「第零号听众，要求还挺多。叶老师，咱俩怎么听起来才像一场雨？」',
+      [
+        ['推开窗，把备用话筒推给罗川',()=>advance('他熟练地接好线，却一直没打开自己的话筒。')],
+        ['「请罗老师现场表演一下打雷。」',()=>{s.joke=true;advance('他举起铁皮饼干盒，郑重地摇了两下。一块饼干掉了出来。');}],
+        [s.why?'把旧录音从头放一遍':'「那天的十秒钟，你还记得吗？」',()=>s.why?advance('磁带在第一秒发出一声很轻的咔哒。有人把音量推子拉了下去。'):clue('why')]
+      ],
+      ()=>advance('罗川拧好话筒支架，把自己那只推子悄悄拉到了零。')
+    ];
+    case 'detour':return s.place==='roof' ? [
+      '屋顶上的第二只话筒','罗川早就在水箱旁架好了一支麦克风。支架上缠着一根削得很短的铅笔。',
+      '「你不是一直想知道，楼下听见的雨，到了楼顶会变成什么样吗？」',
+      [
+        ['把两只话筒摆在一起',()=>{s.souvenir='两道错开半拍的雨声';advance('他挪过来，离你只剩半个话筒的距离。');}],
+        ['用铅笔轻敲水箱两下',()=>{s.wink=true;s.souvenir='敲在水箱上的旧暗号';advance('罗川从水箱另一头，回了你两下。');}]
+      ],
+      ()=>{s.souvenir='排水管里的回音';advance('罗川蹲下，把耳机贴在排水管上，冲你招了招手。');}
+    ] : [
+      '给熟客留的座位','老板一眼认出了罗川，指了指靠窗的位置。他每周都来这里，你从来没听他提过。',
+      '「以前每次下播，我就在这儿听回放。试试哪句话能把面馆里的人逗笑。」',
+      [
+        ['请老板模仿当年听见的雷声',()=>{s.souvenir='老板用锅盖打的雷';advance('老板一手一只锅盖，罗川捂住了耳朵。');}],
+        ['录下有人推门进来的声音',()=>{s.souvenir='门铃和两声晚安';advance('门铃一响，老板和罗川同时说了句晚安。');}]
+      ],
+      ()=>{s.souvenir='筷子碰碗沿的轻响';advance('罗川取来两双筷子，整整齐齐地摆在了窗边。');}
+    ];
+    case 'tape':return [
+      '谁动了推子','三年前的录音在罗川手里，他一直没把它交给台里。磁带的保护片已经被掰掉了。',
+      '「我怕有人把那十秒覆盖掉。」',
+      [
+        ['「那十秒里，你在干什么？」',()=>clue('why')],
+        ['对照点播单背面和铅笔上的刻痕',()=>{s.back=true;advance('两个小点的位置刚好一样。原来他也给那个暗号留了记号。');}]
+      ],
+      ()=>{s.back=true;advance('他转过铅笔，露出两个小点。和你那张纸背面的孔对得上。');}
+    ];
+    case 'guest':return [
+      '一条迟到的听众留言','值班同事转来一条旧留言。留言人说，那十秒他以为节目结束了，正好赶上了末班车。',
+      '罗川把进度条倒回去。「我认得这声音，是我爸。」',
+      [
+        ['把留言留给他单独听',()=>{s.sign='他把那段留言收进了随身听。';advance('他安静地点头，把音量拧得很小。');}],
+        ['「他每期都听吗？」',()=>{s.sign='有个人三年来一期都没落下。';advance('「嗯。连我们调试设备的时候也听。」');}]
+      ],
+      ()=>{s.sign='那通留言里，有人听见了儿子第一次做的节目。';advance('罗川把留言又听了一次，悄悄笑了。');}
+    ];
+    case 'name':return [
+      '主持人有命名权','罗川递来一张新标签。' + (s.name?'上面已经写着「'+rain()+'」。':'他把落款的位置留给了你。'),
+      '「给这十秒起个名吧。我保证不在后面加版本号。」',
+      [
+        [s.name?'用「'+rain()+'」':'写下「十秒以内」',()=>named(s.name||'十秒以内')],
+        ['「就叫两个人的试播吧。」',()=>named('两个人的试播')]
+      ],
+      ()=>{s.name ||= '未署名的雨';advance('罗川在临时标签上写了「'+rain()+'」。正式的那张，他留着等你。');}
+    ];
+    case 'letter':return [
+      '空白的第二页','罗川的工作日志夹着一张空白节目表，日期填的是明天。第一栏只写了个问号。',
+      '「明天不用来台里。那，明天你会去哪里？」',
+      [
+        ['「有雨的话，先去天台听一听。」',()=>advance('他把天台两个字写进了备注栏。')],
+        ['暂时留白，把节目表夹回去',()=>advance('他没追问，把笔帽扣上了。')]
+      ],
+      ()=>advance('他自己在问号下面添了一行。「先去买一对新电池。」')
+    ];
+    case 'signal':return [
+      '一条不属于雨的声轨','《'+rain()+'》的最后两秒，有人叹了口气。罗川举手自首。',
+      '「我本来想说句话。说到一半，觉得还是明天再说好。」',
+      [
+        ['「那我就把它报成一阵风。」',()=>{s.joke=true;advance('他对着录音机认真地补了一阵西北风。');}],
+        ['把那口气单独剪出来，交给他',()=>{s.joke=false;advance('他给那一小段取名「明天再说」。');}]
+      ],
+      ()=>advance('罗川按下静音键，把最后两秒空了出来。')
+    ];
+    case 'final': {
+      const items=[
+        ['亲口承认「第零号听众就是我」',()=>finish('share')],
+        ['保留署名的秘密，收好录音',()=>finish('keep')]
+      ];
+      if ((s.back && s.why) || s.wink) items.push(['把铅笔递过去，用两声轻响回答',()=>finish('secret'),true]);
+      return ['要把名字写上去吗？', '《'+rain()+'》录完了。'+s.sign+'罗川的手指停在点播单的落款处。',
+        '「叶棠，我能不能当面谢谢这位听众？」', items, null];
+    }
+  }
+}
+function currentScene() {
+  const s = state, r = rain();
+  const away = s.place !== 'studio';
+  const placeSound = s.place === 'roof' ? '水箱' : s.place === 'shop' ? '汤锅' : '玻璃窗';
+  const route = s.place === 'roof' ? '把录音传回台里，听听邻居的反应' :
+    s.place === 'shop' ? '先给老板听听这份双人雨声' : '让全城听到这十秒';
+  if (s.ending) {
+    const again = s.wink || (s.why && s.back) ? '你们把旧暗号带进了今晚。' : '重听提示 · 点播单背面的小孔，像不像一种节奏？';
+    return [s.ending, s.endingLine, again, [], null];
+  }
+  if (isHost()) return hostScene();
+  switch (step()) {
+    case 'start': return [
+      '最后一张点播单',
+      '老电台今晚停播。搭档叶棠从调音台底下抽出一张皱巴巴的纸，推到你面前。署名是「第零号听众」。',
+      '「想听十秒钟的雨，还得有两个人。你说，咱俩怎么才能听起来……像一场雨？」',
+      [
+        ['推开窗，把话筒放在我们中间',()=>advance('风一吹，纸页哗啦啦响。她赶紧用胳膊压住，另一只胳膊留给你压。')],
+        ['「经费有限，我来用嘴下雨。」',()=>{s.joke=true;advance('你刚「沙」了一声，叶棠已经笑趴在桌上。「等一下，气象局需要你这样的人才。」');}],
+        s.titleKnown ? ['「那就请第零号听众亲自选个录音点。」',()=>travel('roof')] :
+          ['「这张纸是谁写的？」',()=>clue('titleKnown')]
+      ],
+      ()=>advance('叶棠没等答案。她把自己的话筒放在正中间，又给你留了半把椅子。')
+    ];
+    case 'detour':
+      if (s.place === 'roof') return [
+        '风把伞吹反了',
+        '直播间的红灯在脚下两层。屋顶的水箱咚咚响，旁边晾着一排洗干净的搪瓷杯。',
+        '「我想把这儿当成一套鼓。你挑个声部？」',
+        [
+          ['把倒过来的伞撑成一面鼓',()=>{s.souvenir='雨落在反伞上的鼓点';advance('最大的一滴落下来，你们同时缩了下脖子。');}],
+          ['轻轻碰一下搪瓷杯',()=>{s.souvenir='一串清亮的杯声';advance('「叮。」对面楼上也有人跟着叮了一声。');}]
+        ],
+        ()=>{s.souvenir='水箱的低音';advance('她把录音机贴上水箱，听了一阵，说它心跳有点快。');}
+      ];
+      return [
+        '加一份雨，不要香菜',
+        '老板听完你们的来意，关了排风扇。屋子忽然安静，只剩灶上翻滚的面汤。',
+        '「咕嘟咕嘟。听到了吗？雨在锅里开花了。」',
+        [
+          ['敲一下空碗，替雨打拍子',()=>{s.souvenir='筷子碰碗沿的脆响';advance('老板把手在围裙上擦了擦，认真地给你打了四拍。');}],
+          ['把录音机靠近灶边',()=>{s.souvenir='面汤冒泡的声音';advance('「留神啊，别把录音机也煮熟了。」老板替它垫了个小板凳。');}]
+        ],
+        ()=>{s.souvenir='老板捞面的水声';advance('叶棠等到老板捞面才按下红键。「抓到了，这场雨有嚼劲。」');}
+      ];
+    case 'tape':return [
+      '有一段没剪掉',
+      '叶棠拿出随身听。旧录音开头，先是十秒钟的底噪，接着有两声短促的轻响。',
+      '「实习第一天的带子。我每次想把那十秒剪掉，手就舍不得按下去。」',
+      [
+        s.why ? ['在桌面敲出当年的两拍',()=>{s.wink=true;advance('她敲了两下回应你，把磁带小心地收好。');}] :
+          ['「为什么偏偏是十秒？」',()=>clue('why')],
+        ['把带子倒回那两声轻响',()=>{s.back=true;advance('你听清了。铅笔轻轻碰了两下玻璃，和点播单上那两个小孔一模一样。');}],
+        ['「那就留着吧。」',()=>advance('她立刻把磁带装回盒里，像是早就等你这句话。')]
+      ],
+      ()=>{s.back=true;advance('她把那张点播单翻到背面。两个小孔，一模一样的间距。');}
+    ];
+    case 'guest':return [
+      '一个不肯挂断的电话',
+      '夜班同事转来一通电话。老听众说，明天早上要上早班，今晚已经很努力地睁着眼了。',
+      '叶棠捂住听筒。「我得先把他哄睡，不然他会错过六点的公交。」',
+      [
+        ['请他借我们一句晚安',()=>{s.sign='一位早班工人借给你们一句「睡个好觉」。';advance('电话那头传来一声很小的「睡个好觉」。');}],
+        ['「你先睡，我们替你听雨。」',()=>{s.sign='电话那头的人已经放心睡下了。';advance('「好，那明天见。」他挂断电话，谁也没提醒他电台明天就不在了。');}]
+      ],
+      ()=>{s.sign='有个上早班的人，想听到这座城好好睡觉。';advance('她给听众念了明早的首班车时间。念到第三遍，那头只剩均匀的呼吸。');}
+    ];
+    case 'name':return [
+      '雨也该有个名字',
+      '叶棠在录音机上贴了一张空白标签。' + (s.name ? '她又把你起的「' + r + '」认真描了一遍。' : '她把笔递给你。'),
+      '「总不能叫『最终版、最终版二、真的不改了』吧？」',
+      [
+        [s.name ? '就用「' + r + '」' : '写下「两人份的阵雨」',()=>named(s.name || '两人份的阵雨')],
+        [s.place === 'shop' ? '写下「晴转葱花」' : '写下「局部有笑」',()=>named(s.place === 'shop' ? '晴转葱花' : '局部有笑')]
+      ],
+      ()=>{if (!s.name) s.name = s.place === 'roof' ? '屋顶阵雨' : s.place === 'shop' ? '深夜热汤' : '窗边阵雨';advance('叶棠哼了一声，把「' + s.name + '」写在标签最中间。');}
+    ];
+    case 'letter':return [
+      '留给明晚的便条',
+      '录音盒里还有一张干净的标签。叶棠想给明天来搬设备的人留个惊喜。',
+      '「这儿以后也许是间普通的办公室。得告诉他们，原来这里装得下一座城。」',
+      [
+        ['把这场雨的名字也写上去',()=>advance('她添了一行小字。「若在此处听到《' + r + '》，请别急着报修。」')],
+        ['画两个人挤在一把伞下',()=>advance('她把伞画得更大了一点。「省得明天的人以为咱们很穷。」')]
+      ],
+      ()=>{s.titleKnown=true;advance('她第一次没写「第零号听众」。落款是她的真名，叶棠。');}
+    ];
+    case 'signal':return [
+      '第八秒出了点岔子',
+      '回放《' + r + '》时，' + placeSound + '旁突然冒出一声喷嚏。叶棠瞪着录音机。',
+      '「我们有两种办法。重录，或者宣布这是一次非常小的雷暴。」',
+      [
+        ['「本人证明，确实是雷暴。」',()=>{s.joke=true; s.souvenir = (s.souvenir || '雨声') + '和一声迷你雷暴';advance('她郑重地在标签上加了一个黄色闪电。「气象局的工作就拜托你了。」');}],
+        ['递给她纸巾，再等一场干净的雨',()=>{s.joke=false;advance('这一遍安静得正好。结束时，她把纸巾折成了一只小船。');}]
+      ],
+      ()=>advance('她自己重录了一遍，又把有喷嚏那份藏进外套口袋。')
+    ];
+    case 'final': {
+      const items = [[route,()=>finish('share')],['「把这一版只留给我们吧。」',()=>finish('keep')]];
+      if ((s.back && s.why) || s.wink) items.push(['回应三年前的暗号，敲两下',()=>finish('secret'),true]);
+      return ['最后十秒', '《' + r + '》录好了。' + (s.sign || '') + (away ? '夜班同事发来消息，等你们决定要不要把录音传回去。' : '她的手指停在推子上。'),
+        '「我想和你再录一次，哪怕明天没有电台了。今晚这十秒，你想让谁听见？」', items, null];
+    }
+  }
+}
+function act(fn) {
+  if (state.ending) return;
+  save();
+  fn();
+  render();
+}
+function setTip(text) { byId('tip').textContent = text; }
+function interpret(raw) {
+  const t = raw.trim();
+  if (!t || state.ending) return;
+  const work=books.findIndex(book=>t.includes(book.title));
+  if (work>=0 && !/^(就叫|名字叫|取名|别|不|先不)/.test(t)) {
+    if (state.posted && state.work!==work) {
+      setTip('信箱已经封好。可以撤回投递这一步，或在下一局再选这封信。');
+      return;
+    }
+    chooseMail(work);
+    byId('mail').open=true;
+    byId('input').value='';
+    return;
+  }
+  const namedMatch = t.match(/^(?:我想|我们|那|把它|这场雨)?(?:就叫|叫它|名字叫|我叫它|取名|起名|给它取名|叫做|叫)[「“"：:\s]*([^」”"。！？!?]{1,14})[」”"。！？!?]*$/u);
+  let event;
+  if (/^(?:不|别|先不|不要|不用|不想|我不|咱们不)|不去|别去|算了|不要去/.test(t)) {
+    event=()=>{state.echo='「好，先不做。」'+partner()+'把手收回来，等你自己决定。';};
+  } else if (namedMatch && !/[吗呢么]$/.test(namedMatch[1])) event=()=>named(namedMatch[1].trim());
+  else if (/(天台|屋顶|楼顶|面馆|吃面|碗面|夜宵)/.test(t) && /[？?]|吗|如果|假如|会不会|怎么样/.test(t)) {
+    event=()=>{state.echo='「录音机还有电，夜班同事也在。你说一声，咱们就走。」'+partner()+'把外套拎在手里。';};
+  }
+  else if (/为什么|为啥|怎么会|几秒|多久|意思|十秒|10秒|三年前|第一次/.test(t)) event=()=>clue('why');
+  else if (/谁写|谁寄|谁的|听众|笔迹|是谁|是你写|署名|落款/.test(t)) event=()=>clue('titleKnown');
+  else if (/翻|背面|纸背|调查|搜索|抽屉|线索|看看纸/.test(t)) event=()=>clue('back');
+  else if (/敲|叩|暗号|两下|两声/.test(t)) event=()=>clue('wink');
+  else if (/(去|上|到|走|换|爬|跑|带).*(天台|屋顶|楼顶)|^(天台|楼顶|屋顶)$/.test(t)) event=()=>travel('roof');
+  else if (/(去|找|走|吃|来|到).*(面馆|碗面|面条|夜宵|吃面|拉面)|^吃面/.test(t)) event=()=>travel('shop');
+  else if (/紧张|害怕|难过|舍不得|还好吗|还好么|安慰|陪你/.test(t)) event=()=>{state.echo='「有一点舍不得。」'+partner()+'停了停。「我怕的其实是，明天见你，得重新找个理由。」';};
+  else if (step()==='start' && /开窗|推窗|窗户/.test(t)) event=currentScene()[3][0][1];
+  else if (step()==='start' && /口技|嘴|模仿|拟声|打雷/.test(t)) event=currentScene()[3][1][1];
+  else if (isHost() && /承认|坦白|我写的|我写了|告诉他实话/.test(t)) {
+    setTip('这会揭开你的秘密。离线试读把署名留到最后一幕确认，原文已保留。');return;
+  }
+  else if (step()==='final' && /播|留下|保留|留给|分享|公开/.test(t)) {
+    setTip('最后的去向由你确认。请点上面的选项，或者继续问'+partner()+'。');return;
+  }
+  if (!event) {
+    setTip('这句超出了离线试读的预写范围。原文已保留，可以改问「你舍不得吗？」或试试「去楼顶吧」。');return;
+  }
+  byId('input').value = '';
+  act(event);
+}
+function render() {
+  const s=state, done=!!s.ending;
+  paintMail();
+  const [title,scene,speech,choices,watch] = currentScene();
+  const end = step()==='final' && !done;
+  const index = s.index;
+  byId('place').dataset.place = s.place;
+  byId('location').textContent = locations[s.place];
+  byId('time').textContent = done ? '00:00' : '23:' + (59 - (s.length - 1 - index) * 3);
+  byId('beat').textContent = done ? '一周目 · 已收录' : s.detour ? '临时改道' : '一周目 · 第 ' + (index+1) + ' 幕 / ' + s.length;
+  byId('count').textContent = done ? '谢幕' : '搭档 · '+partner();
+  byId('job').textContent = isHost()?'你的身份 · 主持人叶棠':'你的身份 · 你自己';
+  byId('mission').textContent = isHost()?'点播单是你写的。今晚，要告诉录音师罗川吗？':'帮老朋友录下最后一期节目，找出第零号听众。';
+  document.querySelectorAll('[data-role]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.role===role)));
+  byId('echo').textContent=s.echo;
+  byId('title').textContent=title;
+  byId('scene').textContent=scene;
+  byId('speech').textContent=speech;
+  byId('notes').textContent=[s.back?'纸背的两点':'',s.why?'初播的十秒':'',s.wink?'旧暗号':'',s.titleKnown?'署名之谜':'',s.name?'《'+s.name+'》':''].filter(Boolean).join('  ·  ') || '可以翻看那张点播单';
+  byId('card').disabled=done;
+  byId('card').querySelector('span').textContent=s.back?'再看背面 ↗':'翻到背面 ↗';
+  byId('undo').disabled=!historyStack.length;
+  byId('watch').hidden = !watch;
+  byId('watch').onclick = watch ? ()=>act(watch) : null;
+  byId('prompt').textContent=done?'想看看别的可能吗？':end?'这一回，由你决定。':'你会怎么回应？';
+  byId('talk').hidden=done;
+  byId('input').placeholder = step()==='name'?'给雨起名，输入「就叫…」':'问一句话，或试试「去天台吧」';
+  const pick=byId('choices');
+  pick.replaceChildren();
+  if (done) choices.push(['回到最后一次决定',()=>byId('undo').click()],['重新开场，尝试另一条路',()=>reset(s.length)]);
+  choices.forEach(([label,fn,secret],i)=>{
+    const button=document.createElement('button'),key=document.createElement('b');
+    key.textContent=secret?'✦':String.fromCharCode(65+i);
+    button.append(key,document.createTextNode(label));
+    if (secret) button.className='secret';
+    button.onclick=done?fn:()=>act(fn);
+    pick.append(button);
+  });
+  document.querySelectorAll('[data-len]').forEach(b=>{
+    b.setAttribute('aria-pressed',String(Number(b.dataset.len)===s.length));
+    b.disabled = !!(s.index || s.detour || done);
+  });
+  byId('found').textContent='本页结局收集  ' + endings.size + ' / 6' + (endings.size ? ' · ' + [...endings].join('、') : '');
+  setTip(done?(state.reel?'这段经历已收入周目档案。下一位主角会看见你的选择留下的痕迹。':'周目档案已清空。重新收录这个结局，就能从夜班室继续。'):'提问不消耗幕数。' + (end?'可继续调查，也可以直接选结局。':'点「继续看」，让'+partner()+'自己行动。'));
+}
+// The literary radio club. Only its own letters and props travel between narrators.
+const books = [
+  {title:'夏日口袋',item:'贝壳风铃',tag:'风铃|贝壳|海风',
+   receive:'你捏住风铃，另一枚还在响。电台窗台和候车亭之间，有根细线在路灯下闪了一下。',
+   sealed:'你解开线，发现一头的贝壳上刻着「窗里」，另一头刻着「窗外」。',
+   letter:'「暑假结束前，我和同桌每天都去码头听风。今天她搬走了。能不能让我们在两个不同的地方，听见同一阵风？」',
+   try:'把两枚贝壳分挂在窗里和窗外',find:'第一枚刚碰响，站台那边便有一枚接上了。线绕过窗框，系在候车亭的风铃上。',
+   answer:'让站台的贝壳顺着风回一句',last:'风从站台走到电台，一路敲响两枚贝壳。隔着一条马路，两个人都以为是对方先打了招呼。',titleEnd:'风还有一站'},
+  {title:'命运石之门',item:'旧翻盖手机',tag:'电话|手机|短信|来电',
+   receive:'屏幕亮起来，已拨记录里那个「家」回拨了。第一声，第二声。你还有一秒钟。',
+   sealed:'一翻开盖子，标着「家」的号码就打了进来。两声过去了。铃还在响。',
+   letter:'「我和哥哥约定，响两声就挂，表示安全到家。今晚响到第三声了。要不要打回去？」',
+   try:'回拨读书会留下的短号',find:'对面没有人说话，只有报站声。这部旧手机存着两个同名的「家」，一个在城东，一个就在电台门口。',
+   answer:'把第三声接完再回答',last:'这回没有人挂断。两边的雨声叠在一起，哥哥笑了。「第三声的意思是，今天想多说两句。」',titleEnd:'请保持通话'},
+  {title:'428 被封锁的涩谷',item:'半张换乘图',tag:'地图|换乘|路线|钟表',
+   receive:'有人用红笔校正了三个钟面。你认出那条没画完的线，恰好通向候车亭的旧线路牌。',
+   sealed:'半张图上有三个相冲突的时间。司机指了指站牌，透明的塑料盖下也压着半张图。',
+   letter:'「三个人都说自己等到了末班车。可同一辆车怎么可能同时到三个站？我想请你把另外半张图找出来。」',
+   try:'把值班记录的三个时间排成一行',find:'售票窗快两分钟，报亭慢一分钟。对准钟表，三条铅笔线刚好能接成一条从电台到站台的路。',
+   answer:'把候车亭的透明路线图叠上去',last:'被折痕藏住的是一条步行小路。车没到过的地方，有三个素不相识的人轮流举着伞，把一位老人送到了车门口。',titleEnd:'同一分钟的三把伞'},
+  {title:'博德之门 3',item:'空白人物卡',tag:'人物卡|职业|队友|身份',
+   receive:'空白处添了「观众」两个字。你透过车窗看见老周正踮着脚，想看看门里的人怎么谢幕。',
+   sealed:'司机认出了卡片上的指印。「老周最想坐在第一排看一次谢幕。今晚我替他守十分钟门。」',
+   letter:'「跑团结束时，我们没给最后一个路人起名字。可每次冒险，都是他替大家守门。今晚能请他来当主角吗？」',
+   try:'请门卫写下自己最想做的事',find:'老周把「守门人」划掉，写了「观众」。三十年节目，他总在大门口听最后一句，从来没进去过。',
+   answer:'把最前排的座位留给老周',last:'第一次有人替老周看门。谢幕时他起身，一个人鼓了好久的掌。那张人物卡背面多了全团的签名。',titleEnd:'主角请坐第一排'},
+  {title:'竹林中',item:'两张证词卡',tag:'证词|证人|口供|矛盾',
+   receive:'一张卡背后画着保安的座位，另一张画着司机的后视镜。你挪到司机身后，刚好看不见保安。',
+   sealed:'一张说窗内先响，另一张说窗外先响。司机请你坐到他的座位上，听听雨被车窗挡住了多少。',
+   letter:'「保安说声音从窗里出来，司机说是站台先响。两个人都愿意签名。我该划掉哪一句？」',
+   try:'按两个人各自的位置重听一遍',find:'玻璃两面都有小小的敲痕。保安背对街道，司机关着车门。谁都只听见离自己近的那一下。',
+   answer:'把两张证词面对面贴上车窗',last:'站在车里和站在车外，读到的第一句恰好相反。你给第三张卡留了一个问题。「当时，你站在哪儿？」',titleEnd:'窗的两面'},
+  {title:'解忧杂货店',item:'一封退信',tag:'回信|信封|退信|邮戳',
+   receive:'回执上抄着夜校的地址。车票背面恰好印着那里的招生广告，明天是新学期开学的日子。',
+   sealed:'你认出地址。旧邮局已改成夜校，明天上第一堂课。退信上有块被橡皮擦薄的地方。',
+   letter:'「三年前我问，辞去不喜欢的工作会不会后悔。我后来没等到回信。现在，我能把自己的答案寄给当年的我吗？」',
+   try:'把退信对着台灯，看清第二个邮戳',find:'退信曾绕城一圈。背面有人写着「原址已改成夜校」。红色小字下压着一张新学员证。',
+   answer:'给夜校明天的第一位新生留封信',last:'新生没拆信，先在信封上补了一句「我来上第一节课了」。字还是歪歪斜斜的，和三年前一样。',titleEnd:'寄给第一节课'},
+  {title:'无事生非',item:'排练手卡',tag:'排练|演员|手卡|偷听|台词',
+   receive:'手卡上「明天见」被圈了三次。那两位主角从电台一路跟到站台，一左一右，谁也没好意思先开口。',
+   sealed:'手卡背面有一行导演提示。「两位最爱给人纠正台词的演员，就在你身后。」',
+   letter:'「散场以后，有两个人各自练了二十遍道别，谁都不肯先开口。能不能排一场恰好被他们听见的戏？」',
+   try:'让两位同事在虚掩的门边排练',find:'你故意把「再见」念成「明天见」。门后有人纠正了三遍语气。原来两位主角早就挤在同一扇门后面了。',
+   answer:'把最后一句故意念错，等他们纠正',last:'「哪有人这么告别的！」两位主角异口同声。然后他们终于面对面，笑着说出了从未排练过的一句「明天吃什么？」',titleEnd:'谢幕之后才开演'}
+];
+function el(tag, text, cls='') {
+  const node=document.createElement(tag);
+  if (text!==undefined) node.textContent=text;
+  if (cls) node.className=cls;
+  return node;
+}
+function button(label,handler,cls='') {
+  const b=el('button',label,cls);
+  b.type='button';
+  b.onclick=handler;
+  return b;
+}
+function chooseMail(i) {
+  if (state.ending || state.posted || state.work===i) return;
+  act(()=>{state.work=i;});
+}
+function paintMail() {
+  const b=books[state.work], done=!!state.ending;
+  byId('mailLabel').textContent=(state.posted?'已投递 · ':'夜读来信 · ')+'《'+b.title+'》'+(done||state.posted?'':'　换一封');
+  byId('bookMenu').replaceChildren(...books.map((book,i)=>{
+    const btn=button(book.title,()=>chooseMail(i));
+    btn.setAttribute('aria-pressed',String(state.work===i));
+    return btn;
+  }));
+  byId('bookMenu').hidden=done||state.posted;
+  byId('mailText').textContent=b.letter;
+  byId('prop').textContent='随信物件 · '+b.item+(state.posted?'　已附上暗号':'');
+  byId('post').hidden=done||state.posted;
+  byId('nextLap').hidden=!done;
+  if(done) {
+    byId('mail').open=false;
+    const row=reels.find(r=>r.id===state.reel);
+    byId('nextLap').textContent=row ? lapLabel(row)+' →' : '重新收录这个结局 →';
+  }
+  updateBadge();
+}
+function postMail() {
+  if (state.posted || state.ending) return;
+  act(()=>{
+    state.posted=true;
+    state.echo='你把'+books[state.work].item+'放进夜班信箱，在封条上戳了两个小孔。'+partner()+'接过铅笔，在旁边补了一个。';
+  });
+  byId('mail').open=false;
+}
+
+// A reel holds facts, never the input, the recording title, dialogue, or a draft.
+// Only the choices below can cross into a new perspective.
+const storeKey='xinban.rain.reels.1';
+const stages=[
+  ['listen','clock'],['use','seal'],['lamp','box'],['check','wait'],['answer','leave','third']
+];
+const reels=[];
+let active=null, persist=false, diskNotice='';
+const onDiskNames = ['role','place','which','work','posted','joke','length'];
+function canJoin(r) {
+  return (r.src.posted || r.path[0]==='listen') && r.path[1]==='use' && r.path[3]==='check';
+}
+function restoreRow(raw,id) {
+  if(!raw || !raw.src || !Array.isArray(raw.path) || raw.path.length>5) return null;
+  const s=raw.src;
+  if(!['self','ye'].includes(s.role) || !['studio','roof','shop'].includes(s.place) ||
+     !['keep','share','secret'].includes(s.which) || !Number.isInteger(s.work) || !books[s.work] ||
+     ![3,5,7].includes(s.length) || typeof s.posted!=='boolean' || typeof s.joke!=='boolean' ||
+     !raw.path.every((c,i)=>stages[i].includes(c)) || (raw.path[4]==='third'&&!canJoin(raw))) return null;
+  const src=Object.fromEntries(onDiskNames.map(k=>[k,s[k]]));
+  return {id,src:Object.freeze(src),path:[...raw.path],draft:'',hint:''};
+}
+function updateStorageStatus() {
+  byId('storage').textContent=diskNotice || (persist?'周目记录保存在此浏览器 · 不含输入原文':'原创试读 · 不联网 · 刷新清空，可在周目档案中开启保存');
+}
+function saveReels() {
+  if(persist) {
+    try {
+      const rows=reels.map(r=>({src:r.src,path:r.path}));
+      localStorage.setItem(storeKey,JSON.stringify(rows));
+      diskNotice='';
+    } catch (_) {
+      persist=false;
+      diskNotice='保存失败，浏览器可能保留较早记录。当前进度只在本页有效。';
+    }
+  }
+  updateStorageStatus();
+}
+function restoreReels() {
+  try {
+    const saved=localStorage.getItem(storeKey);
+    if(saved===null) return;
+    const data=JSON.parse(saved);
+    if(!Array.isArray(data)) throw new Error();
+    const restored=data.map((row,i)=>restoreRow(row,i+1));
+    if(restored.includes(null)) throw new Error();
+    reels.push(...restored);
+    persist=true;
+  } catch (_) {diskNotice='未能读取浏览器存档，仍可在本页游玩。';}
+}
+function archiveNight(which) {
+  const id=reels.length+1;
+  const src={role,place:state.place,which,work:state.work,posted:state.posted,joke:state.joke,length:state.length};
+  state.which=which;
+  reels.push(restoreRow({src,path:[]},id));
+  saveReels();
+  return id;
+}
+function updateBadge() {
+  byId('archiveButton').textContent='周目档案'+(reels.length?' · '+reels.length:'');
+  updateStorageStatus();
+}
+function lapLabel(r) {
+  return r.path.length===5?'重看终章':r.path.length>=3?'第三周目 · 末班车乘客':(r.path.length?'继续':'开始')+'第二周目 · 夜班值班员';
+}
+function trackName(r) {
+  const s=r.src;
+  const label=s.which==='secret'?'回应暗号':s.which==='keep'?'私下留存':s.role==='ye'?'承认署名':
+    s.place==='shop'?'面馆试听':s.joke&&s.place==='studio'?'播出口技':'公开播出';
+  return '#' + String(r.id).padStart(2,'0')+' · '+(s.role==='ye'?'叶棠':'自己')+' · '+locations[s.place].split(' · ')[0]+' · '+label;
+}
+function broadcast(s) {return s.role==='self' && s.which==='share' && s.place!=='shop';}
+function onAir(s) {
+  if(broadcast(s)) return s.place==='roof'?'耳机里传来屋顶的雨。两秒以后，对面楼有人敲起了雨棚。':
+    s.joke?'收音机里，两个努力扮雨的人在第八秒一起笑出了声。':'电台真的播了十秒钟的雨。你听见一个人轻声倒数。';
+  if(s.role==='self' && s.which==='share') return '面馆里传出一阵笑。站台的收音机仍在念末班车时刻，没人知道他们在听什么。';
+  if(s.role==='ye' && s.which==='share' && s.place==='studio' && !s.joke) return '收台报时的男声报了自己的名字，说了声晚安。你没听见那份录音。';
+  return '收音机里只有正常的收台报时。你没听见那份录音，只看见对街二楼的灯还亮着。';
+}
+function acrossGlass(s) {
+  const where={studio:'二号直播间的门缝里透出光。',roof:'通往天台的铁门还在晃动，楼下的伞架空了。',shop:'巷口面馆的窗上起了雾。有人把录音机搁在碗边。'}[s.place];
+  if(broadcast(s)) return where+'值班表上多了一条十秒钟的播出许可。';
+  if(s.role==='self' && s.which==='share') return where+'老板听了那一版。台里的授权栏还是空白的。';
+  if(s.which==='secret') return where+'玻璃上传来两声轻响，有人用同样的节奏答了两下。';
+  if(s.which==='keep') return where+'一只手把磁带收回了口袋。今晚没有收到播出许可。';
+  return where+'两个人在同一张纸上签了名。你隔着门看不清内容，也没收到播出许可。';
+}
+function result(r) {
+  const b=books[r.src.work], q=r.path;
+  if(q[4]==='third')return ['第十一秒','两下轻响之后，你把三年前那张车票伸进打孔钳。咔哒。第三拍终于对上了。\n电台窗边，沈遥把「设备杂音」划掉，改成「有人回答」。第二天，候车亭挂上了一张新节目表，头一行只写着「等到第十一秒」。'];
+  if(q[4]==='leave')return ['留给下一班','你把'+b.item+'交给明早的司机，别上一张新车票。「如果有人问起，就说这班车替他等过。」\n清晨，第一位乘客拿着它，在临窗的位置坐了下来。'];
+  return [b.titleEnd,b.last+'\n'+(q[2]==='lamp'?'你请司机向二楼闪了一下车灯。沈遥把值班表翻过来，画了一个小小的太阳。':'你把回信折成一辆小巴，塞回旧票箱。次日，沈遥在它旁边画了一个站牌。')];
+}
+function sceneFor(r) {
+  const q=r.path, b=books[r.src.work];
+  const third=q.length>=3;
+  const slip=q[0]==='listen'?'你听清了，玻璃上两声轻响之后，街对面还有一声「咔哒」。':'站台时钟比电台慢一秒。钟表匠在背面写着「别校准，给最后一个上车的人留一点时间」。';
+  const parcel=q[1]==='use'?'你把刚才的发现记在回执上，和信物装在一起。':'你把来信封好，在外面写下「请收信人自己拆」。';
+  const delivery=q[2]==='lamp'?'值班员用台灯照亮了路。循着光，你在候车亭的收件篮里发现一只信封。':'司机说有人把东西放进了旧票箱。你用车钥匙一拧，信封落了出来。';
+  const stamp=r.src.posted?'封条上有三个小孔，前两个挨得很近。':'信封上印着电台读书会的老徽章。';
+  const common={time:['23:59','00:01','00:03','00:04','00:05','00:06'][q.length],
+    who:third?'许禾':'沈遥',part:third?'三周目':'二周目'};
+  switch(q.length){
+    case 0: return {...common, title:'玻璃的另一边',
+      text:'你是沈遥，旧电台最后一位夜班值班员。'+acrossGlass(r.src)+'\n三年前的检修单掉了出来。上面有一行你的字，「第十一秒，疑似杂音」。',
+      quote:'保安敲敲门。「末班车快走了。读书会还剩最后一封信，今晚能递到吗？」',
+      items:[['listen','戴上单边耳机，查听当年的返送声'],['clock','对照车站的钟和检修时间']],watch:'clock'};
+    case 1:return {...common, title:'夜读 · 《'+b.title+'》',echo:slip,
+      text:(r.src.posted?'有人专门把这封信投进了夜班信箱。你摸到封条上的三个小孔。':'读书会寄存的信还在架上，没人来领。')+'随信物件是'+b.item+'。',
+      quote:b.letter,items:[['use',b.try],['seal','暂时封存线索，让收信人自己发现']]};
+    case 2:return {...common,title:'台灯还是旧票箱',
+      echo:q[1]==='use'?b.find:'你没有动用信物。台灯在封口处照出一道弯弯的水印。',
+      text:parcel+'电台的门口正对末班车站，跑过去只要十步。'+(broadcast(r.src)?'直播还有正常的末尾十秒。':'你只带上了公开的读书会来信。'),
+      quote:'「收件人写的是，三年前最后一个没上车的人。」',
+      items:[['lamp','放在候车亭收件篮，用台灯引路'],['box','交给司机，托他放进旧票箱']]};
+    case 3:return {...common,title:'错过末班车的人',
+      text:'你是许禾，今晚的最后一位乘客。三年前，你还在这条线上当售票员。五分钟前，'+onAir(r.src)+'\n'+delivery+stamp,
+      quote:'司机把那把旧打孔钳递给你。「还记得那一晚吗？你说要等他们说完再上车。」',
+      items:[['check','拿旧车票比一比钳口的缺角'],['wait','先听司机把那天的事讲完']],watch:'wait'};
+    case 4: {
+      const items=[['answer',b.answer],['leave','把信物留给明早的第一班车']];
+      if(canJoin(r))items.push(['third','在两声轻响之后，用打孔钳回第三拍',true]);
+      return {...common,title:'收件人是你',echo:q[3]==='check'?'票根的月牙缺口吻合。三年前你也是握着这把钳子，站在窗外。':'「三年前，广播静了十秒，窗边有人敲了两下。我以为大家都没听见。」司机说。',
+        text:'里面是《'+b.title+'》读者寄来的'+b.item+'。'+(q[1]==='use'?'随信附有沈遥的回执。':'你拆开原封的信，自己试了试。')+
+          (q[0]==='listen'&&q[1]==='use'?'回执的角上画着「••　咔哒」。':''),
+        quote:(q[1]==='use'?b.receive:b.sealed)+'\n'+(canJoin(r)?'两下是问，余下那一拍……你知道是谁了。':'这一次，你会怎么回信？'),items};
+    }
+    case 5: {
+      const [title,text]=result(r);
+      return {...common,title,text,quote:'随信剧目 · 《'+b.title+'》　／　信物 · '+b.item,
+        echo:q[4]==='third'?'合流终章 · 三个视角对上了同一秒':'终章 · 回信已送达',items:[]};
+    }
+  }
+}
+function setScreen(open) {
+  byId('firstPage').hidden=open;
+  byId('reelPage').hidden=!open;
+  byId('card').hidden=open;
+  byId('notes').hidden=open;
+  byId('route').hidden=!open;
+  byId('restart').hidden=open;
+  byId('undo').hidden=open;
+  byId('archiveButton').textContent=open?'返回一周目':'周目档案';
+}
+function firstPage() {
+  active=null;
+  setScreen(false);
+  byId('reelPage').replaceChildren();
+  byId('route').replaceChildren();
+  byId('lamp').textContent='FM 87.6';
+  render();
+}
+function trackControls(r) {
+  const nav=byId('route');
+  nav.replaceChildren();
+  const part=r?(r.path.length>=3?2:1):0;
+  ['Ⅰ　录雨的人','Ⅱ　夜班沈遥','Ⅲ　乘客许禾'].forEach((name,i)=>{
+    const btn=button(name,()=>{
+      if (i===0) showArchive();
+      else if (i===1 && part===2) fork(r,0);
+    });
+    if (i===part) btn.setAttribute('aria-current','step');
+    btn.disabled=i!==0 && !(i===1 && part===2);
+    nav.append(btn);
+  });
+  nav.append(el('p',r?'点 Ⅰ 查阅档案。进入三周目后可点 Ⅱ 另开一条路线。':'任一首轮结局开启下一视角。'));
+}
+function showArchive() {
+  active=null;
+  setScreen(true);
+  const box=byId('reelPage');
+  box.replaceChildren();
+  byId('lamp').textContent='FM 87.6';
+  byId('place').dataset.place='studio';
+  byId('time').textContent='SIDE B';
+  byId('location').textContent='旧城电台 · 夜读档案室';
+  byId('found').textContent='三周目已完成 '+reels.filter(r=>r.path.length===5).length+' 条';
+  trackControls(null);
+  const read=new Set(reels.filter(r=>r.path[4]==='answer').map(r=>r.src.work));
+  box.append(el('div','夜读会  /  回信 '+read.size+' · 7','eyebrow'),el('h2','把同一晚再听一遍'));
+  const shelf=el('div',undefined,'');
+  shelf.id='shelf';
+  books.forEach((b,i)=>shelf.append(el('span',(read.has(i)?'✓ ':'')+b.title,read.has(i)?'lit':'')));
+  box.append(shelf,el('small','每封信有专属回信。还有两种共同结局，一种需要三个人接力。'));
+  if(read.size===books.length) box.append(el('p','七封回信齐了。夜班室收到一张新借阅证，上面印着七个收件人的手写批注。「下次，换我们讲给你听。」','quote'));
+  if (!reels.length) {
+    box.append(el('p','先用自己或叶棠的身份玩到片尾。选一封夜读来信，让信物跟着这一晚进入后两周目。'),
+      button('去一周目选信',()=>{firstPage();byId('mail').open=true;},'go'));
+  }
+  const list=el('div',undefined,'ways');
+  [...reels].reverse().forEach(r=>{
+    const b=button(trackName(r),()=>play(r));
+    b.append(el('small','《'+books[r.src.work].title+'》 · '+ (r.path.length===5?'终章「'+result(r)[0]+'」':lapLabel(r))));
+    list.append(b);
+  });
+  box.append(list);
+  const settings=el('div',undefined,'settings');
+  const label=el('label'),check=el('input');
+  check.type='checkbox';check.id='rememberReels';check.checked=persist;
+  check.onchange=()=>{
+    if(check.checked){
+      persist=true;saveReels();
+    } else {
+      try {
+        localStorage.removeItem(storeKey);persist=false;diskNotice='';
+      } catch (_) {diskNotice='浏览器拒绝了删除操作。请在浏览器设置里清除该页面数据。';}
+    }
+    showArchive();
+  };
+  label.append(check,document.createTextNode('在此浏览器记住周目档案'));
+  settings.append(label,el('p','只记录已结束的一周目路线与后两周目的选项。未通关的首轮、草稿和输入原文不保存。关闭此项会移除已保存副本，当前页仍可继续。','minor'));
+  if(diskNotice) settings.append(el('p',diskNotice,'minor'));
+  if(reels.length||diskNotice) settings.append(button('清空周目档案',()=>{
+    if(!confirm('清空本页及本机保存的全部周目档案？当前首轮的角色进度不变。'))return;
+    try{localStorage.removeItem(storeKey);persist=false;diskNotice='';}
+    catch(_){diskNotice='本页档案已清除，浏览器存储不可用，无法核实本机副本。';persist=false;}
+    reels.length=0;
+    // Old completed first-person slots must not link to recycled IDs.
+    state.reel=0;
+    for(const slot of games.values())slot.state.reel=0;
+    showArchive();
+  }));
+  box.append(settings);
+  updateStorageStatus();
+}
+function fork(parent,n) {
+  const copy=restoreRow({src:parent.src,path:parent.path.slice(0,n)},reels.length+1);
+  reels.push(copy);
+  saveReels();
+  play(copy);
+}
+function bookFork(parent) {
+  const box=byId('reelPage');
+  const menu=el('div',undefined,'ways');
+  books.forEach((b,i)=>{
+    if(i===parent.src.work)return;
+    const pick=button('《'+b.title+'》 · '+b.item,()=>{
+      const copy=restoreRow({src:{...parent.src,work:i,posted:false},path:[]},reels.length+1);
+      reels.push(copy);
+      saveReels();
+      play(copy);
+    });
+    pick.append(el('small',b.letter));
+    menu.append(pick);
+  });
+  box.replaceChildren(el('div','同一晚 · 另开一线','eyebrow'),el('h2','如果当晚留下了另一封信'),
+    el('p','保留原结局和地点，从夜班室重新开始。这次信物来自读书会的架子，没有你亲手戳的小孔。'),menu,
+    button('返回原终章',()=>play(parent)));
+}
+function advanceTrack(r,key) {
+  const i=r.path.length;
+  if(active!==r || !stages[i]?.includes(key) || (key==='third' && !canJoin(r)))return;
+  r.path.push(key);
+  r.hint=r.draft='';
+  saveReels();
+  play(r);
+}
+function askTrack(r,value,scene) {
+  const t=value.trim();
+  if(!t)return;
+  const b=books[r.src.work], n=r.path.length;
+  if(scene.items.some(item=>item[1]===t)){
+    byId('deckNote').textContent='这里可以追问，点上方行动按钮才会推进。';return;
+  }
+  if(/秘密|署名|谁写|名字|私下|录音名/.test(t)) r.hint='你手里只有读书会的公开来信。另一间屋子里说过的话，要等当事人自己告诉你。';
+  else if(/暗号|第三|敲|几声|第十一|十秒|两下/.test(t)) r.hint=n<3?
+    '检修员写道「别把第十一秒剪掉」。耳机和信封上的小孔都值得留意。':'你记得玻璃上的两声轻响。要确认第三声，得找出能在旧车票上留下缺角的东西。';
+  else if(/信物|来信|原信|什么书|读书会/.test(t)||new RegExp(b.tag).test(t)||t.includes(b.title))r.hint='《'+b.title+'》 · '+b.item+'\n'+b.letter;
+  else if(/站台|司机|票|末班|时间|几点|谁在/.test(t))r.hint=n<3?'末班车在窗下等人。车窗贴着一张旧票根，缺了一小块。':'司机把那把旧打孔钳擦得锃亮。「有些声音，我只听过一次。」';
+  else {byId('deckNote').textContent='离线小样可追问「信物是什么」「第三声」或「末班车」。关键行动请点选确认。';return;}
+  r.draft='';
+  play(r);
+}
+function play(r) {
+  if(!r){showArchive();return;}
+  active=r;
+  setScreen(true);
+  const scene=sceneFor(r), n=r.path.length;
+  const isLate=n>=3;
+  byId('place').dataset.place=isLate?'roof':'studio';
+  byId('lamp').textContent=isLate?'BUS  07':'FM 87.6';
+  byId('time').textContent=scene.time;
+  byId('location').textContent=isLate?'电台门口 · 末班车站':'旧城电台 · 夜班室';
+  byId('found').textContent=trackName(r);
+  trackControls(r);
+  const box=byId('reelPage'),bar=el('div',undefined,'line');
+  box.replaceChildren();
+  bar.append(el('span',scene.part+' · '+scene.who,'eyebrow'),button('查看档案',showArchive));
+  box.append(bar,el('h2',scene.title));
+  if(scene.echo) box.append(el('p',scene.echo,'heard'));
+  box.append(el('p',scene.text),el('p',scene.quote,'quote'));
+  if(n===5){
+    const controls=el('div',undefined,'ways');
+    const tip=canJoin(r)?'可以从分歧点重选，保留这一版。':'合流提示 · 注意第十一秒或信封小孔，亲手试用信物，再看看车票。';
+    box.append(el('p',trackName(r)+'\n沈遥  ·  '+(r.path[1]==='use'?'试用':'封存')+books[r.src.work].item+
+      (r.path[2]==='lamp'?'，用灯光指路':'，托司机传递')+'\n许禾  ·  '+(r.path[3]==='check'?'核对旧车票':'听司机讲完')+'，'+
+      (r.path[4]==='answer'?'亲自回信':r.path[4]==='third'?'补上第三拍':'留给下一班'),'trail'));
+    box.append(el('small',tip));
+    controls.append(button('另开一线 · 从许禾接到信开始',()=>fork(r,3)),
+      button('另开一线 · 回到沈遥值夜班时',()=>fork(r,0)),button('换一封夜读来信，再听这一晚',()=>bookFork(r)));
+    box.append(controls);
+    return;
+  }
+  const row=el('div',undefined,'line'),ways=el('div',undefined,'ways');
+  row.append(el('small',n===2?'你的决定会改变第三周目。':n===4?'决定如何回信。':'想怎么做？'));
+  if(scene.watch) row.append(button('继续看 ▷',()=>advanceTrack(r,scene.watch)));
+  if(r.hint)box.append(el('p',r.hint,'heard'));
+  scene.items.forEach(([key,label,secret])=>{
+    const b=button((secret?'✦ ':'')+label,()=>advanceTrack(r,key),secret?'gold':'');
+    b.dataset.move=key;
+    ways.append(b);
+  });
+  const form=el('form'),field=el('input'),send=el('button','追问');
+  field.placeholder='问问第三声，或查看来信';
+  field.setAttribute('aria-label','向当前视角追问');
+  field.maxLength=140;field.autocomplete='off';field.value=r.draft;
+  field.oninput=()=>{if(active===r)r.draft=field.value;};
+  form.append(field,send);
+  form.onsubmit=e=>{e.preventDefault();if(active===r)askTrack(r,field.value,scene);};
+  const note=el('div','','minor');
+  note.id='deckNote';
+  box.append(row,ways,form,note);
+  if(n>0) box.append(button(n===3?'从夜班另开一线':'↶ 撤回这一步',()=>{
+    if(n===3){fork(r,0);return;}
+    r.path.pop();r.draft=r.hint='';saveReels();play(r);
+  }));
+}
+function startPage() {
+  byId('talk').onsubmit=e=>{ e.preventDefault();interpret(byId('input').value); };
+  byId('card').onclick=()=>act(()=>clue('back'));
+  byId('post').onclick=postMail;
+  byId('undo').onclick=()=>{if(historyStack.length){state=JSON.parse(historyStack.pop());render();}};
+  byId('restart').onclick=()=>{if(!historyStack.length||state.ending||confirm('重开本局？本页已经看过的结局会保留。'))reset(state.length);};
+  document.querySelectorAll('[data-len]').forEach(b=>b.onclick=()=>{
+    const next=Number(b.dataset.len);
+    if(state.length!==next){save();state.length=next;render();}
+  });
+  document.querySelectorAll('[data-role]').forEach(b=>b.onclick=()=>changeRole(b.dataset.role));
+  byId('archiveButton').onclick=()=>byId('firstPage').hidden ? firstPage() : showArchive();
+  byId('nextLap').onclick=()=>{
+    if(!state.ending)return;
+    if(!state.reel)state.reel=archiveNight(state.which);
+    play(reels.find(r=>r.id===state.reel));
+  };
+  restoreReels();
+  reset(3);
+}
+if(typeof document!=='undefined') startPage();
+</script>
+</body>
+</html>

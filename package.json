@@ -1,6 +1,6 @@
 {
   "name": "emotional-robot-checks",
   "private": true,
-  "scripts": { "test": "node --test scripts/test-sse.mjs scripts/test-api-client.mjs scripts/test-page-state.mjs scripts/test-story.mjs" },
+  "scripts": { "test": "node --test scripts/test-sse.mjs scripts/test-api-client.mjs scripts/test-page-state.mjs scripts/test-story.mjs scripts/test-interactive-story.mjs" },
   "devDependencies": { "typescript": "5.9.3" }
 }
