@@ -1,7 +1,7 @@
 {
   "modelVersion": "26.0.0",
   "name": "emotional-robot",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "HarmonyOS AI companion",
   "dependencies": {},
   "devDependencies": {}

@@ -2350,7 +2350,9 @@ struct Index {
         Text('设置').fontSize(26).fontWeight(FontWeight.Bold).fontColor(Colors.ink).margin({ top: 4, bottom: 4 })
         Column({ space: 14 }) {
           Row({ space: 12 }) {
-            Image($r('app.media.app_icon')).width(48).height(48).accessibilityLevel('no')
+            Image($r('app.media.icon_foreground')).width(48).height(48)
+              .backgroundImage($r('app.media.icon_background')).backgroundImageSize(ImageSize.Cover)
+              .borderRadius(12).clip(true).accessibilityLevel('no')
             Column({ space: 4 }) {
               Text(this.accountName || '心伴').fontSize(19).fontWeight(FontWeight.Bold).fontColor(Colors.ink)
                 .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
