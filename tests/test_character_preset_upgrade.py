@@ -332,7 +332,7 @@ def test_concurrent_v6_logins_install_shiroha_once_and_keep_existing_choice(
             1,
             1,
             1,
-            7,
+            len(PRESET_LOADERS["shiroha"]()["character_book"]["entries"]),
             1,
             1,
         )

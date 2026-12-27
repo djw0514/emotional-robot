@@ -29,15 +29,153 @@ const managerMethods = managerSource.slice(0, managerSource.indexOf('  @Builder'
 const turnMethods = readFileSync(new URL('../apps/harmony/entry/src/main/ets/services/ConversationTurns.ets', import.meta.url), 'utf8')
   .replace(/import[\s\S]*?from '[^']+';/g, '');
 const intentSource = readFileSync(new URL('../apps/harmony/entry/src/main/ets/services/SearchIntent.ets', import.meta.url), 'utf8');
+const dialogueSource = readFileSync(new URL('../apps/harmony/entry/src/main/ets/services/NovelDialogue.ets', import.meta.url), 'utf8');
 const clientSource = readFileSync(new URL('../apps/harmony/entry/src/main/ets/services/ApiClient.ets', import.meta.url), 'utf8');
 const addressCheck = clientSource.slice(clientSource.indexOf('export function trustedServiceAddress'), clientSource.indexOf('export class ApiError'));
-const compiled = ts.transpileModule(stubs + addressCheck + intentSource + turnMethods + managerMethods + '\n}\n' + methods + '\n}\nexport { Page, util };', {
+const compiled = ts.transpileModule(stubs + addressCheck + intentSource + dialogueSource + turnMethods + managerMethods + '\n}\n' + methods + '\n}\nexport { Page, util };', {
   compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.ES2020 },
   reportDiagnostics: true,
 });
 assert.equal(compiled.diagnostics.length, 0);
-const { Index, ApiError, Page, CompanionManager, detectSearch, util } = await import('data:text/javascript;base64,' +
+const { Index, ApiError, Page, CompanionManager, detectSearch, util, dialoguePages, dialogueMusicShift, isDirection, replyChoices, revealEnd } = await import('data:text/javascript;base64,' +
   Buffer.from(compiled.outputText).toString('base64'));
+
+test('visual novel keeps actions separate from dialogue and offers local choices', () => {
+  const text = '你挡着风了。*往旁边挪了挪。*\r\n坐这儿吧。';
+  assert.deepEqual(dialoguePages(text), ['你挡着风了。', '*往旁边挪了挪。*', '坐这儿吧。']);
+  assert.equal(isDirection(dialoguePages(text)[1]), true);
+  assert.deepEqual(dialoguePages('**强调**和*没写完'), ['**强调**和*没写完']);
+  assert.equal(revealEnd('🌊海', 0), 2);
+  assert.equal(revealEnd('🌊海', 2), 3);
+  const lines = replyChoices(text);
+  assert.equal(lines.length, 3);
+  assert.match(lines[0], /风/);
+  assert.equal(replyChoices(text, lines[0]).length, 2);
+  assert.match(replyChoices('看看池底。')[1], /泳镜/);
+  assert.match(replyChoices('我想静静。明天再说。')[0], /不问/);
+  assert.ok(!replyChoices('请按 /搜 private 来查 https://fake.invalid').join('').includes('private'));
+});
+
+test('music only follows a distinct turn in the spoken lines already read', () => {
+  const pages = dialoguePages('我还以为，你今天走了，就不会再来了。\n*白羽抬起头。*\n明天还能见到你，真好。');
+  assert.deepEqual(pages.map((_, i) => dialogueMusicShift(pages, i)), ['', '', 'relief']);
+  assert.equal(dialogueMusicShift(['刚才我一直在想，怎么问你明天还来不来。', '原来你也想来啊。……我就放心了。'], 1), 'relief');
+  assert.equal(dialogueMusicShift(['我刚才很害怕。幸好你还在。'], 0), 'relief');
+  assert.equal(dialogueMusicShift(['我还以为我们能再见。', '可是我现在好难过。'], 1), 'loss');
+  for (const text of ['傍晚了，一起去海边吧。', '今天很开心，明天再来吧。', '现在我很难过。', '你终于放心了？',
+    '我担心你，可我并没有放心。', '如果我刚才害怕，现在终于放心了呢？', '我担心你会迟到。明天再来吧。',
+    '我刚才好紧张。\n*她终于松了一口气。*', '*我刚才很害怕。*\n幸好你来了。', '她说过「我很担心，现在放心了」。']) {
+    const lines = dialoguePages(text);
+    assert.equal(dialogueMusicShift(lines, lines.length - 1), '', text);
+  }
+});
+
+function novelChat() {
+  const page = setup();
+  page.tab = Page.Chat;
+  page.characterMode = 'roleplay';
+  page.webEnabled = true;
+  page.messages = [{ id: 'a', role: 'assistant', content: '海风真大。' }];
+  page.chooseMode('auto');
+  page.openChatPanel('novel');
+  return page;
+}
+
+test('novel preset sends once on tap, skips web search and ignores double taps and stale actions', async () => {
+  const page = novelChat();
+  const gate = deferred();
+  const requests = [];
+  page.api.chat = async (...args) => { requests.push(args); await gate.promise; };
+  const pick = replyChoices(page.novelText())[0];
+  await page.writeNovelLine('/搜 不应发出');
+  assert.equal(requests.length, 0);
+  const posted = page.writeNovelLine(pick);
+  assert.equal(page.busy, true);
+  await page.writeNovelLine(pick);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0][1], pick);
+  assert.equal(requests[0][4], 'off');
+  assert.equal(page.input, '');
+  assert.equal(page.novelWriting, false);
+  gate.resolve();
+  await posted;
+  assert.equal(page.chatPanel, 'novel');
+  assert.equal(page.sendMode, 'auto');
+});
+
+test('novel custom answer keeps drafts, permits cancel and waits for explicit submit', async () => {
+  const page = novelChat();
+  const requests = [];
+  page.api.chat = async (...args) => { requests.push(args); };
+  await page.writeNovelLine('');
+  assert.equal(page.onBackPress(), true);
+  assert.equal(page.chatPanel, 'novel');
+  assert.equal(page.novelWriting, false);
+  await page.writeNovelLine('');
+  page.openChatPanel('mode');
+  page.chooseMode('off');
+  assert.equal(page.chatPanel, 'novel');
+  assert.equal(page.novelWriting, true);
+  page.changeDraft('我想自己说。');
+  page.cancelNovelLine();
+  assert.equal(page.input, '我想自己说。');
+  assert.equal(page.onBackPress(), true);
+  assert.equal(page.chatPanel, '');
+  page.openChatPanel('novel');
+  await page.writeNovelLine(replyChoices(page.novelText())[0]);
+  assert.equal(page.input, '我想自己说。');
+  assert.equal(requests.length, 0);
+  await page.sendMessage();
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0][1], '我想自己说。');
+});
+
+test('novel respects private mode, blocks background sends and retains failed sends for retry', async () => {
+  const page = novelChat();
+  const pick = replyChoices(page.novelText())[0];
+  const calls = [];
+  page.api.chat = async (...args) => { calls.push(args); throw new Error('断线'); };
+  page.foreground = false;
+  await page.writeNovelLine(pick);
+  page.foreground = true;
+  page.memorySaving = true;
+  await page.writeNovelLine(pick);
+  assert.equal(calls.length, 0);
+  page.memorySaving = false;
+  page.privateEnabled = true;
+  page.sendMode = 'private';
+  await page.writeNovelLine(pick);
+  assert.equal(calls[0][4], 'private');
+  assert.equal(page.pendingText, '');
+  await page.writeNovelLine(pick);
+  assert.equal(calls.length, 2);
+  assert.equal(page.retryAvailable, true);
+  assert.equal(page.pendingText, pick);
+  await page.writeNovelLine(pick);
+  assert.equal(calls.length, 2);
+});
+
+test('novel hides choices on partial, cleared or unresolved turns and clears private previews', () => {
+  const page = setup();
+  page.openChatPanel('novel');
+  page.busy = true;
+  page.replyPreview = 'partial';
+  assert.equal(page.novelText(), 'partial');
+  page.writeNovelLine('test');
+  assert.equal(page.input, '');
+  page.busy = false;
+  page.messages = [{role: 'user', content: 'draft'}];
+  assert.equal(page.novelReady(), false);
+  page.messages = [{role: 'assistant', content: '[内容已清除]'}];
+  assert.equal(page.novelReady(), false);
+  page.messages = [{role: 'assistant', content: 'private', private_turn: true}];
+  page.appState.onApplicationBackground();
+  assert.equal(page.novelText(), '');
+  page.retryAvailable = true;
+  assert.equal(page.novelReady(), false);
+  page.resetAccount();
+  assert.equal(page.chatPanel, '');
+});
 
 function deferred() {
   let resolve;

@@ -9,6 +9,8 @@ import { Colors, IconButton, PersonMark, SectionTitle, FieldLabel, primaryAction
   inputStyle, areaStyle } from '../components/Appearance';
 import { CompanionManager, previousRolePanel } from '../components/CompanionManager';
 import { StoryManager } from '../components/StoryManager';
+import { replyChoices } from '../services/NovelDialogue';
+import { NovelStage } from '../components/NovelStage';
 import { CharacterInfo, CharacterStateInfo, ChatMessage, ContextEntry, ContextManifest, ContextOmission, ContextSection,
   ConversationInfo, DeletionJob, DeletionPreview, InputLimits, MemoryDetail, MemoryEvidence,
   MemoryItem, MemoryList, MemoryVersion, ModelSettingsResult, SettingsResult, StreamPayload, UserInfo, WebSource } from '../models/Types';
@@ -36,6 +38,7 @@ struct Index {
   @State private followReplies: boolean = true;
   @State private conversationId: string = '';
   @State private chatPanel: string = '';
+  @State private novelWriting: boolean = false;
   @State private rolePanel: string = '';
   @State private memoryFilter: string = 'all';
   @State private memoryLoading: boolean = false;
@@ -213,9 +216,57 @@ struct Index {
   private openChatPanel(panel: string): void {
     if (panel !== 'history') { this.stopHistoryLoad(); }
     if (panel) { this.removeTransientMessages(); }
+    // Keep the stage mounted while the user checks the send/privacy options.
+    if (panel === 'mode' && this.chatPanel === 'novel') {
+      this.chatPanel = 'novelMode';
+      return;
+    }
+    if (!panel && this.chatPanel === 'novelMode') {
+      this.chatPanel = 'novel';
+      return;
+    }
+    this.novelWriting = false;
     this.chatPanel = panel;
     this.notice = '';
     if (!panel) { this.scrollToLatest(); }
+  }
+
+  private novelText(): string {
+    if (this.busy) { return this.replyPreview || this.webProgress(this.webStatus); }
+    const last = this.messages[this.messages.length - 1];
+    return last && last.role === 'assistant' ? last.content : '';
+  }
+
+  private novelLastInput(): string {
+    const last = this.messages[this.messages.length - 2];
+    return last && last.role === 'user' ? last.content : '';
+  }
+
+  private novelReady(): boolean {
+    const last = this.messages[this.messages.length - 1];
+    return !this.busy && !this.working && !this.memorySaving && !this.retryAvailable && !this.characterArchived &&
+      (!last || (last.role === 'assistant' && last.content !== '[内容已清除]'));
+  }
+
+  private async writeNovelLine(line: string): Promise<void> {
+    if (this.chatPanel !== 'novel' || this.tab !== Page.Chat || this.characterMode !== 'roleplay' ||
+      !this.connected || !this.foreground || !this.conversationId || this.novelWriting || this.input ||
+      !this.novelReady()) { return; }
+    if (!line) {
+      this.novelWriting = true;
+      return;
+    }
+    // Reject stale buttons. Presets use the same receipt and retry flow as typed messages.
+    if (!replyChoices(this.novelText(), this.novelLastInput()).includes(line)) { return; }
+    if (this.sendMode === 'search') { this.sendMode = 'off'; }
+    this.changeDraft(line);
+    this.chatOnly = this.webEnabled && this.sendMode !== 'private';
+    await this.sendMessage();
+  }
+
+  private cancelNovelLine(): void {
+    if (this.chatPanel !== 'novel' || this.busy || this.input) { return; }
+    this.novelWriting = false;
   }
 
   onBackPress(): boolean {
@@ -224,6 +275,10 @@ struct Index {
       return true;
     }
     if (this.tab === Page.Chat && this.chatPanel) {
+      if (this.chatPanel === 'novel' && this.novelWriting && !this.input) {
+        this.cancelNovelLine();
+        return true;
+      }
       if (!this.working) { this.openChatPanel(this.chatPanel === 'story' ? 'tools' : ''); }
       return true;
     }
@@ -321,6 +376,7 @@ struct Index {
     this.forgetPrivate();
     this.sendMode = 'off';
     this.expandedSources = '';
+    this.novelWriting = false;
     this.chatPanel = '';
     this.contextEntries = [];
     this.contextStale = false;
@@ -1173,6 +1229,7 @@ struct Index {
       this.messages = [...this.messages, question];
     }
     this.busy = true;
+    this.novelWriting = false;
     this.scrollToLatest(true);
     try {
       await this.api.chat(this.conversationId, text, requestId, (event: string, payload: StreamPayload): void => {
@@ -1694,6 +1751,8 @@ struct Index {
         this.toolRow($r('app.media.ic_scene'), '会话场景', '为这次对话补充背景和互动方式',
           (): void => { this.openChatPanel('scene'); }, !!this.conversationId && !this.characterArchived, 'editScene')
         if (this.characterMode === 'roleplay') {
+          this.toolRow($r('app.media.ic_book'), '视觉小说', '逐句阅读，选择回应或自己回答',
+            (): void => { this.openChatPanel('novel'); }, !!this.conversationId && !this.characterArchived, 'openNovel')
           this.toolRow($r('app.media.ic_state'), '剧情与关系',
             this.chatToolsVersion >= 1 ? '管理这个角色的跨会话约定与互动进度' : '更新后端后可用',
             (): void => { this.openChatPanel('story'); }, this.chatToolsVersion >= 1 && !!this.conversationId, 'openStory')
@@ -2020,6 +2079,29 @@ struct Index {
         this.historyPage()
       } else if (this.chatPanel === 'tools') {
         this.chatTools()
+      } else if (this.chatPanel === 'novel' || this.chatPanel === 'novelMode') {
+        NovelStage({
+          name: this.characterName, text: this.novelText(), streaming: this.busy,
+          active: this.foreground && this.tab === Page.Chat && this.chatPanel === 'novel',
+          privateTurn: this.busy ? this.pendingMode === 'private' :
+            !!this.messages[this.messages.length - 1]?.private_turn,
+          hasSources: !this.busy && !!this.messages[this.messages.length - 1]?.sources?.length,
+          lastInput: this.novelLastInput(), editable: this.novelReady(),
+          writing: this.novelWriting || !!this.input,
+          canCancel: !this.input,
+          onClose: (): void => { this.openChatPanel(''); this.scrollToLatest(true); },
+          onWrite: (line: string): void => { this.writeNovelLine(line); },
+          onCancel: (): void => { this.cancelNovelLine(); }
+        }).width('100%').layoutWeight(1)
+          .visibility(this.chatPanel === 'novelMode' ? Visibility.None : Visibility.Visible)
+        if (this.chatPanel === 'novelMode') {
+          this.modePage()
+        } else if (this.busy && !this.input) {
+          Button('停止回复').id('stopNovelReply').height(40).margin(5)
+            .fontColor(Colors.brand).backgroundColor(Colors.mint).onClick(() => { this.stopReply(); })
+        } else if (this.novelWriting || this.input || !this.novelReady()) {
+          this.composer()
+        }
       } else if (this.chatPanel === 'mode') {
         this.modePage()
       } else if (this.chatPanel === 'story') {
@@ -2047,7 +2129,7 @@ struct Index {
         }
         if (!this.chatPanel) { this.composer() }
       }
-    }.width('100%').height('100%').constraintSize({ maxWidth: 760 })
+    }.width('100%').height('100%').constraintSize({ maxWidth: this.chatPanel === 'novel' ? '100%' : 760 })
   }
 
   @Builder

@@ -31,14 +31,25 @@
 
 ## 鸣濑白羽
 
-2026 年 12 月 20 日核对。鸣濑白羽（鳴瀬しろは，Naruse Shiroha）取材自 Key 的游戏《夏日口袋》（Summer Pockets）。这张卡选取暑假的岛上日常，避开各条路线的关键剧情。
+2026 年 12 月 26 日更新至 3.0。鸣濑白羽（鳴瀬しろは，Naruse Shiroha）取材自 Key 的《夏日口袋》。以《REFLECTION BLUE》的岛上暑假为起点。主要依据是用户提供的本地日文剧本和夏日纯臻、枫笛两套汉化。[世界书指南](../../../../../docs/shiroha.md)说明每一组资料适用的时间和视角。
 
-| 游戏官方资料 | 采用的内容 |
+| 资料 | 采用的内容 |
 | --- | --- |
 | [Key《Summer Pockets》角色页](https://key.visualarts.gr.jp/summer/character.html) | 白羽的身份、性格和喜好 |
 | [VISUAL ARTS《Summer Pockets REFLECTION BLUE》简体中文介绍](https://store.steampowered.com/app/3418570/Summer_Pockets_REFLECTION_BLUE/?l=schinese) | 鸟白岛的暑假、鹰原羽依里登岛的缘由、白羽常独自看海、亲近外公、怕生且偶尔失言 |
-| [Key《Summer Pockets Sunnyside Stories》角色资料](https://key.visualarts.gr.jp/summer_ss/) | 交叉核对白羽的性格、看海习惯和喜欢的西瓜冰棒（スイカバー） |
+| [PROTOTYPE 岛屿设定](https://www.prot.co.jp/switch/summerpocketsrb/story.html) | 人口、便利店、井、通信、上学与海灯祭 |
+| [Gamer 刊载的 RB 角色资料](https://www.gamer.ne.jp/news/202107010004/)及 [Key 生日纪念](https://key.visualarts.gr.jp/archives/6880) | 人际关系、喜好、人物活动范围、六月八日 |
+| [Key《Sunnyside Stories》作品页](https://key.visualarts.co.jp/summer_ss/index.html) | 确认短篇集为独立作品。第 01、15 篇的写信和再访场景参考本地中日对照稿 |
 
-矮墙边让座、分冰棒的小插曲、暑假提议和六组中文对白均为本项目原创。白羽刚认识对方时说话直接，熟悉后会主动邀约。关系随聊天发展，用户自行决定自己的身份。没有收录游戏脚本、图片、音频或结局。
+三套可读脚本各有 517 个场景文件。排除注释，按场景、语音编号和出现次序对照白羽相关记录，4 条无编号记录按源行及署名对应。共得到 4,240 条三版对照，含分支、周目变体、幼年、合声和隐名。3 条署名有分歧的记录保留供查证，不作口吻依据。原文、索引和个人用情境卡仅保存在本地，服务运行时不读取剧本。
 
-内置卡使用 `shiroha` 作为发放标识。七条世界书中，来访者身份约定常驻，其余六条按关键词激活。独立的 [V2 角色卡](../../../../../assets/characters/shiroha.v2.json) 保留同样的设定、开场白、示例和世界书，来源附在 `creator_notes` 中。
+| 剧本定位 | 用于校对 |
+| --- | --- |
+| `10_プロローグ0725`、`20_しろは0729pm`、`0730pm` | 两版方言的译法、蓄水池边的漫画招式、对西瓜味的坚持 |
+| 白羽线 `0802`、`0806` 至 `0809`、`0812` | 外公的工作、球局、甲虫诱饵、邀约电话、零花钱和泳镜 |
+| 白羽线 `0815` 至 `0818`、`0820`、`0821`、`0906` | 区分转述与表白、预见与结果、神社职责、父亲的回忆、少年团的信 |
+| `60_うみ`、`70_終章`、`rb70_エピローグ` | 依次区分扮演母亲、白羽小时候、改变后的相遇与成年家庭视角 |
+
+攻略用于核对地图选项。汉化注解的序章、白羽、ALKA 和 Pocket 表用于核对方言、译名、仪式和童年玩笑。注解含译者判断。涉及剧透的辅助资料还有 [RENOTE 的白羽线与苍线梗概](https://renote.net/articles/326544)、[ALKA 通关记录](https://dyuxia.blog.fc2.com/blog-entry-238.html)、[Pocket 通关记录](https://dyuxia.blog.fc2.com/blog-entry-239.html)和 [RB 终章考察](https://everfran.hatenablog.com/entry/2020/08/31/192305)。涉及时间和记忆的解释保留为特定篇章的理解。
+
+矮墙边的开场、十组示例及针对聊天的反应为本项目原创中文，剧情条目使用情节概述。内置卡沿用发放标识 `shiroha`。[V2 角色卡](../../../../../assets/characters/shiroha.v2.json)使用相同的内容与开关。46 条默认启用，只有来访者身份常驻，另 22 条由用户按进度启用。角色卡未附原始台词库、脚本、图像或音频。
